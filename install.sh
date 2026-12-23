@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 if [[ ! -x .venv/bin/python || ! -f "$HOME/.config/kallsup-bridge/config.json" ]]; then
-    echo "Bitte zuerst ./setup.sh ausführen." >&2
+    echo "Run ./setup.sh first." >&2
     exit 1
 fi
 app="$HOME/Applications/KALLSUP-Bridge.app"

@@ -9,8 +9,8 @@ import plistlib,sys
 info=dict(CFBundleName='KALLSUP',CFBundleDisplayName='KALLSUP',
           CFBundleExecutable='KALLSUP',CFBundleIdentifier='local.kallsup.bridge',
           CFBundlePackageType='APPL',CFBundleVersion='1',LSUIElement=True,
-          NSBluetoothAlwaysUsageDescription="KALLSUP liest den Akkustand des Lautsprechers und stellt auf Wunsch die Bluetooth-Verbindung wieder her.",
-          NSLocalNetworkUsageDescription='KALLSUP verbindet sich mit dem MQTT-Broker von Home Assistant für die Steuerung des Lautsprechers.')
+          NSBluetoothAlwaysUsageDescription="KALLSUP reads the battery level and reconnects your Bluetooth speaker when requested.",
+          NSLocalNetworkUsageDescription='KALLSUP connects to your MQTT broker so Home Assistant can control the speaker.')
 (Path(sys.argv[1])/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
 PY
 base=$(.venv/bin/python -c 'import sys; print(sys.base_prefix)')

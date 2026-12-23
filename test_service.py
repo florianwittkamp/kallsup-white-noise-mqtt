@@ -81,7 +81,7 @@ class Tests(unittest.TestCase):
         self.c.command('volume','34.0')
         self.assertEqual(self.c.state['volume'],'34')
         self.c.command('sound','../anything')
-        self.assertEqual(self.c.state['sound'],'Weißes Rauschen')
+        self.assertEqual(self.c.state['sound'],'White noise')
 
     def test_no_fallback(self):
         with patch.object(player.sd,'query_devices',return_value=[dict(name='Mac mini',max_output_channels=2)]):
@@ -100,16 +100,16 @@ class Tests(unittest.TestCase):
         self.assertIsNotNone(self.c.pending)
         self.c.client.publish.assert_called_with('kallsup/speaker/bluetooth/state','OFF',1,True)
 
-    @unittest.skipUnless(os.getenv('KALLSUP_HARDWARE_TEST')=='1', 'Hardwaretest deaktiviert')
+    @unittest.skipUnless(os.getenv('KALLSUP_HARDWARE_TEST')=='1', 'Hardware tests disabled')
     def test_silent_hardware(self):
         self.c.update_connection(True)
         self.c.command('volume','0')
         self.c.command('power','ON')
         self.assertEqual(self.c.state['power'],'ON')
-        self.c.command('sound','Rosa Rauschen')
-        self.assertEqual(self.c.state['sound'],'Rosa Rauschen')
+        self.c.command('sound','Pink noise')
+        self.assertEqual(self.c.state['sound'],'Pink noise')
         self.assertEqual(self.c.state['power'],'ON')
-        self.c.command('sound','Braunes Rauschen')
+        self.c.command('sound','Brown noise')
         self.assertEqual(self.c.state['power'],'ON')
         self.c.command('power','OFF')
         self.assertIsNone(self.c.proc)
@@ -136,7 +136,7 @@ class ButtonTests(unittest.TestCase):
         self.assertIsNone(c.proc)
         c.connected=True
         c.button()
-        self.assertEqual(c.state,dict(power='ON',volume='20',sound='Rosa Rauschen'))
+        self.assertEqual(c.state,dict(power='ON',volume='20',sound='Pink noise'))
         c.button()
         self.assertEqual(c.state['power'],'OFF')
 
@@ -145,7 +145,7 @@ class RecoveryTests(unittest.TestCase):
         self.c = Controller(Mock())
         self.c.update_connection(True)
         self.c.proc = Mock()
-        self.c.state.update(power='ON',sound='Rosa Rauschen',volume='10')
+        self.c.state.update(power='ON',sound='Pink noise',volume='10')
         self.addCleanup(self.c.stop)
 
     @patch('service.time.monotonic')
@@ -188,7 +188,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual([player.fade_gain(20,n,240000) for n in (0,120000,240000,480000)],
                          [0,.1,.2,.2])
 
-    @unittest.skipUnless(os.getenv('KALLSUP_HARDWARE_TEST')=='1', 'Hardwaretest deaktiviert')
+    @unittest.skipUnless(os.getenv('KALLSUP_HARDWARE_TEST')=='1', 'Hardware tests disabled')
     def test_recovery_and_mqtt_outage_silent(self):
         from service import OnlinePublisher
         broker=Mock()
@@ -260,7 +260,7 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(c.state['power'],'OFF')
 
 class BurstTest(unittest.TestCase):
-    @unittest.skipUnless(os.getenv('KALLSUP_HARDWARE_TEST')=='1', 'Hardwaretest deaktiviert')
+    @unittest.skipUnless(os.getenv('KALLSUP_HARDWARE_TEST')=='1', 'Hardware tests disabled')
     def test_silent_volume_burst(self):
         import time
         c=Controller(Mock())
@@ -282,7 +282,7 @@ class SetupTests(unittest.TestCase):
     def test_setup(self):
         import service, tempfile, json
         from pathlib import Path
-        for mode, port in [('ja',8883),('nein',1883)]:
+        for mode, port in [('yes',8883),('no',1883)]:
             answers = ['broker.example.org',mode,'','sample','Test Box',
                        '02-aa-bb-cc-dd-ee','test_box','12','3','17']
             with tempfile.TemporaryDirectory() as root, \
@@ -297,8 +297,8 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(service.CONFIG.parent.stat().st_mode & 0o777,0o700)
                 self.assertEqual(cfg['address'],'02:AA:BB:CC:DD:EE')
                 self.assertEqual(cfg['port'],port)
-                self.assertEqual(cfg['tls'],mode=='ja')
-                with patch.dict(os.environ), patch.multiple(service, DISCOVERY_ID='', CLIENT_ID='', DEVICE='', SPEAKER='', BASE='',
+                self.assertEqual(cfg['tls'],mode=='yes')
+                with patch.dict(os.environ), patch.multiple(service, SOUNDS=service.SOUNDS, DISCOVERY_ID='', CLIENT_ID='', DEVICE='', SPEAKER='', BASE='',
                          STATUS='', BUTTON_SOUND='', BUTTON_VOLUME='', START_VOLUME=''):
                     service.configure(cfg)
                     c=Controller(Mock())
@@ -308,7 +308,7 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual(json.loads(payload)['device']['name'],'Test Box')
                     self.assertEqual(json.loads(payload)['command_topic'],'kallsup/test_box/power/set')
                     self.assertEqual(c.state['volume'],'12')
-                    self.assertEqual(service.BUTTON_SOUND,'Braunes Rauschen')
+                    self.assertEqual(service.BUTTON_SOUND,'Brown noise')
                     service.configure(dict(cfg, topic_base='existing/audio',
                                            discovery_id='existing_audio', client_id='existing-audio'))
                     c.client.reset_mock()
@@ -320,6 +320,16 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual(config['unique_id'],'existing_audio_power')
                     self.assertEqual(config['command_topic'],'existing/audio/power/set')
                     self.assertEqual(service.CLIENT_ID,'existing-audio')
+                    labels = ['Bright', 'Balanced', 'Deep']
+                    service.configure(dict(cfg, sound_labels=labels, button_sound='Balanced'))
+                    migrated = Controller(Mock())
+                    migrated.discover()
+                    msg = migrated.client.publish.call_args_list[1].args
+                    self.assertEqual(json.loads(msg[1])['options'], labels)
+                    self.assertEqual(migrated.state['sound'], 'Bright')
+                    self.assertEqual(service.SOUNDS[service.BUTTON_SOUND], 'pink')
+                    with self.assertRaises(ValueError):
+                        service.sound_map({'sound_labels':['a','a','b']})
                 for key,value in [('host','https://bad'),('port',0),('device','topic/#'),
                                   ('address','bad'),('button_volume',101),('topic_base','bad/#')]:
                     with self.assertRaises(ValueError):

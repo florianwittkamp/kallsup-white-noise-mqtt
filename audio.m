@@ -58,7 +58,7 @@ void registerControls(void) {
             }];
         }
         MPNowPlayingInfoCenter *info = MPNowPlayingInfoCenter.defaultCenter;
-        info.nowPlayingInfo = @{MPMediaItemPropertyTitle:@"KALLSUP – Rauschen",
+        info.nowPlayingInfo = @{MPMediaItemPropertyTitle:@"KALLSUP – Noise",
                                 MPNowPlayingInfoPropertyPlaybackRate:@1.0,
                                 MPNowPlayingInfoPropertyIsLiveStream:@YES};
         info.playbackState = MPNowPlayingPlaybackStatePlaying;

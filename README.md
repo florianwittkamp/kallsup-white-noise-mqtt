@@ -1,168 +1,113 @@
-# KALLSUP Bridge für macOS und Home Assistant
+# KALLSUP White Noise MQTT
 
-Ein Mac spielt weißes, rosa oder braunes Rauschen auf einem gekoppelten
-Bluetooth-Lautsprecher ab. Home Assistant steuert die Wiedergabe über MQTT.
-Die Audiodateien liegen lokal. Eine laufende Wiedergabe bleibt bei einem
-Ausfall des Brokers oder von Home Assistant aktiv.
+Turn an IKEA KALLSUP Bluetooth speaker into a local white, pink or brown noise player. A macOS LaunchAgent plays the audio and exposes controls to Home Assistant through MQTT Discovery. Once playback starts, it continues through broker and Home Assistant outages.
 
-Entwickelt für IKEA KALLSUP auf Apple Silicon. Andere Lautsprecher sind
-nicht getestet. Die Bridge setzt einen Stereoausgang mit der CoreAudio-UID
-in der Form `AA-BB-CC-DD-EE-FF:output` voraus. Sie prüft die Identität vor
-und während der Wiedergabe. Bei fehlender Übereinstimmung bleibt sie stumm.
+This independent project targets one paired speaker per macOS user. It was tested on Apple Silicon with a KALLSUP. Other speakers must expose a stereo CoreAudio output with a UID such as `AA-BB-CC-DD-EE-FF:output`. The bridge checks the device identity before starting the stream and during playback. It stops if it cannot verify the output.
 
-## Voraussetzungen
+## Requirements
 
-- Mac mit angemeldetem Benutzer, Bluetooth und Xcode Command Line Tools
-  (`xcode-select --install`)
-- Homebrew-Python 3.15 als Framework, inklusive Entwicklungsheadern.
-  Die Abhängigkeiten sind in `requirements.txt` festgelegt.
-- MQTT-Broker, eigener MQTT-Benutzer und MQTT-Integration in Home Assistant
-  mit Discovery-Präfix `homeassistant`
-- Lautsprecher mit dem Mac gekoppelt und als Audioausgang verfügbar
+- A Mac with Bluetooth, a logged-in user and Xcode Command Line Tools (`xcode-select --install`)
+- A framework build of Python 3.15 with development headers, such as Homebrew Python
+- An MQTT broker, a dedicated account and the Home Assistant MQTT integration with discovery enabled under `homeassistant`
+- A paired speaker available as a macOS audio output
 
-## Einrichtung
+## Quick start
 
-Das Repository an einem dauerhaften, für den Benutzer beschreibbaren Ort
-ablegen. Im Terminal in diesen Ordner wechseln. Der App-Starter enthält den
-lokalen Projektpfad. Nach einem Umzug ist die Installation zu wiederholen.
+Keep the checkout in a permanent location. The native launcher embeds its path.
 
-1. Den Bluetooth-Namen und die Adresse des eigenen Lautsprechers lokal mit
-   `system_profiler SPBluetoothDataType` nachsehen. Diese Ausgabe kann auch
-   Kennungen anderer Geräte enthalten.
-2. `./setup.sh` ausführen. Für eine bestimmte Python-Installation zum Beispiel
-   `PYTHON="$(brew --prefix python@3.15)/bin/python3.15" ./setup.sh` verwenden.
-   Das Skript richtet eine virtuelle Umgebung ein und fragt die Einstellungen ab.
-3. `./install.sh` ausführen. Das baut die lokalen Programme und startet den
-   LaunchAgent für den aktuellen Benutzer. Kein sudo erforderlich.
-4. Zugriffe auf Bluetooth und das lokale Netzwerk für die App erlauben.
-   Bei Problemen die Freigaben unter Systemeinstellungen → Datenschutz &
-   Sicherheit kontrollieren.
-5. In Home Assistant unter Einstellungen → Geräte & Dienste → MQTT den
-   konfigurierten Lautsprecher öffnen. Erst den Bluetooth-Status prüfen,
-   dann die Lautstärke niedrig einstellen und die Wiedergabe einschalten.
+1. Find the speaker's exact name and Bluetooth address with `system_profiler SPBluetoothDataType`. Keep the output private because it can identify other devices.
+2. Run the following commands from the repository root.
 
-### Was fragt das Setup ab?
+   ```bash
+   ./setup.sh
+   ./install.sh
+   ```
 
-| Feld | Bedeutung |
-|---|---|
-| MQTT-Broker | IP-Adresse oder DNS-Name ohne Protokoll und Port |
-| TLS und Port | TLS mit Zertifikatsprüfung ist voreingestellt. Standardport 8883, ohne TLS 1883 |
-| Benutzer und Passwort | Eigener MQTT-Zugang. Die Passworteingabe bleibt verdeckt |
-| Bluetooth-Name | Exakter Gerätename in macOS, auch bei umbenannten Lautsprechern |
-| Bluetooth-Adresse | Sechs Hexadezimalpaare, z. B. `02:00:00:00:00:01`. Bindestriche sind ebenfalls möglich |
-| Geräte-ID | Eindeutiger stabiler Bezeichner für MQTT und Home Assistant, z. B. `speaker` |
-| Startlautstärke | Voreinstellung nach einem Dienststart. Wiedergabe bleibt zunächst aus |
-| Lautsprechertaste | Rauschart und Lautstärke für den Start per Play/Pause |
+3. Allow Bluetooth and local network access for KALLSUP when macOS asks. You can review these permissions under **System Settings → Privacy & Security**.
+4. In Home Assistant, open **Settings → Devices & services → MQTT** and find the speaker by name. Check Bluetooth connectivity, set a low volume and turn on playback.
 
-Die Konfiguration liegt in `~/.config/kallsup-bridge/config.json`. Das Passwort
-steht dort im Klartext mit Dateimodus 600. Die Datei gehört nicht ins Repository.
-Das Setup prüft Eingaben lokal. Erst beim Start des Dienstes werden die
-Brokerverbindung und die tatsächliche Geräteverfügbarkeit geprüft.
+`setup.sh` creates a virtual environment and installs the pinned dependencies. To select a Python installation when creating the environment, run `PYTHON="$(brew --prefix python@3.15)/bin/python3.15" ./setup.sh`. Setup validates the input locally. The service checks connectivity after installation.
 
-Bei Änderungen erneut `./setup.sh` und danach `./install.sh` ausführen.
-Die Installation startet die Bridge neu und unterbricht laufende Wiedergabe.
-Pro macOS-Benutzer wird eine Instanz unterstützt. Beim Wechsel der Geräte-ID
-entstehen neue Discovery-Einträge. Alte Einträge bei Bedarf separat entfernen.
+`install.sh` builds the native components, signs the app locally and starts the user LaunchAgent. Run it without sudo. Moving the checkout requires another installation. Rebuilding can trigger new permission prompts.
 
-## Bedienung
+## Settings
 
-Home Assistant erhält Schalter, Rauschauswahl, Lautstärkeregler, die Taste
-„Neu verbinden“ und Sensoren für Bluetooth, Akkustand und Signalstärke.
-Es werden keine Dashboards, Szenen oder Automationen vorausgesetzt.
+| Prompt | What to enter |
+| --- | --- |
+| MQTT broker | IP address or hostname without a scheme or port |
+| TLS and port | TLS defaults to enabled on 8883. Plain MQTT defaults to 1883. |
+| Username and password | Dedicated broker credentials. Password input is hidden. |
+| Bluetooth name | Exact name shown in macOS, including any custom name |
+| Bluetooth address | Six hex pairs, for example `02:00:00:00:00:01`. Hyphens also work. |
+| Device ID | Stable ID unique on this broker, for example `speaker` |
+| Startup volume | Initial software volume. Playback starts off. |
+| Button noise and volume | Preset for a physical Play/Pause press while idle |
 
-- Die Lautsprechertaste startet das konfigurierte Rauschen oder stoppt es.
-  Die Erkennung nutzt gerätespezifische AVRCP-Einträge im macOS-Protokoll.
-  Das Format kann sich mit macOS-Updates ändern. Andere Medien-Apps können
-  ebenfalls auf den Systembefehl reagieren.
-- Bei Bluetooth-Abbruch während der Wiedergabe versucht die Bridge bis zu
-  15 Minuten, die Verbindung wiederherzustellen. Die Wartezeiten betragen
-  5, 15, 30, 60 und anschließend jeweils 300 Sekunden. Bei Rückkehr blendet
-  die Wiedergabe über fünf Sekunden ein. Der Schalter bleibt während der
-  Wartezeit an, damit Ausschalten eine Wiederaufnahme abbrechen kann.
-- „Neu verbinden“ versucht einmal, den bereits gekoppelten Lautsprecher zu
-  erreichen. Ein ausgeschaltetes Gerät lässt sich damit nicht einschalten.
-- Akku und RSSI werden einmal pro Minute abgefragt. Unterstützt das Gerät
-  einen Wert nicht, bleibt der Sensor unverfügbar. Die optionale Eigenschaft
-  `batteryPercentSingle` kann je nach macOS-Version fehlen.
-- Der Player bestätigt den im Audio-Callback übernommenen Sollpegel.
-  Ohne Bestätigung nach zwei Sekunden stoppt die Wiedergabe. Prozentwerte
-  sind Softwarepegel, keine Messung der tatsächlichen Lautstärke.
+Settings are stored in `~/.config/kallsup-bridge/config.json` with file mode 600. The password is stored in plain text. Keep this file out of Git and support requests. To change settings, repeat setup and installation. Reinstallation interrupts playback.
 
-## MQTT und Sicherheit
+### Migrating an existing installation
 
-Die Bridge stellt ausgehende Verbindungen her. Sie benötigt keine
-Portweiterleitung. Ohne TLS sind Zugangsdaten und Befehle im Netzwerk
-unverschlüsselt. Bei TLS müssen die Zertifikatskette und der konfigurierte
-Hostname oder die IP-Adresse für Python gültig sein.
+Stop the previous instance before starting this one. Two clients with the same MQTT client ID will disconnect each other. Changing the device ID can create new entities and leave retained discovery messages behind.
 
-Für minimale Brokerrechte `<id>` durch die Geräte-ID ersetzen. Nur die
-vorgesehenen Steuerclients sollten Befehle veröffentlichen dürfen.
+Before installation, you can add these optional keys to the local JSON file. Setup preserves them when the device ID stays the same.
 
-| Richtung für die Bridge | MQTT-Themen |
-|---|---|
-| Lesen | `homeassistant/status`, `kallsup/<id>/+/set` |
-| Schreiben | `kallsup/<id>/availability`, `kallsup/<id>/+/state` |
-| Schreiben | `kallsup/<id>/battery/availability`, `kallsup/<id>/rssi/availability` |
-| Schreiben | `homeassistant/+/kallsup_<id>/+/config` |
+| Key | Purpose |
+| --- | --- |
+| `topic_base` | Override the default `kallsup/<id>` topic prefix |
+| `discovery_id` | Override `kallsup_<id>` in discovery paths, device identifiers and entity unique IDs |
+| `client_id` | Override the MQTT client ID `kallsup-<id>` |
+| `sound_labels` | Three unique strings for white, pink and brown noise, in that order. Each must fit in 64 UTF-8 bytes. |
 
-Steuerbefehle ohne Retain senden. Der Dienst verwirft gespeicherte Befehle
-bei der Anmeldung und veröffentlicht den aktuellen Zustand erneut.
-Bei unterbrochener MQTT-Verbindung ist keine Steuerung über Home Assistant möglich.
+The default selection values are `White noise`, `Pink noise` and `Brown noise`. When upgrading from a translated installation, set `sound_labels` to your exact previous options and ensure `button_sound` matches one of them. These strings are MQTT payloads that existing automations may depend on.
 
-## Betrieb und Diagnose
+## Controls and recovery
 
-Der LaunchAgent startet bei der Anmeldung und endet beim Abmelden.
-Die App liegt in `~/Applications/KALLSUP-Bridge.app`. Die lokale Signatur
-kann nach Neubauten erneute Freigaben erfordern.
+- **Playback, noise and volume** control the local player. The player acknowledges the software level applied in its audio callback. Missing acknowledgements stop playback after two seconds. A percentage does not measure sound pressure.
+- **Play/Pause** starts the configured preset or stops playback. Detection depends on device-specific AVRCP entries in the macOS unified log. System updates can change their format. Other media apps may also respond.
+- **Bluetooth** reports whether the configured audio output is available. **Reconnect** makes one attempt to reach the paired speaker. It cannot power on a switched-off speaker.
+- **Battery level and Bluetooth signal strength** are sampled once per minute. Missing readings become unavailable. The optional macOS property `batteryPercentSingle` may change between releases. RSSI is measured in dBm.
+- **Automatic recovery** applies only after a Bluetooth interruption during playback. Retry delays are 5, 15, 30 and 60 seconds, then 300 seconds. Playback fades in over five seconds if the output returns within 15 minutes. The switch stays on during recovery so you can cancel with an off command. Restarting the service clears pending recovery.
+
+## MQTT security and permissions
+
+The bridge initiates an outbound connection. It needs no port forwarding. Use TLS with a trusted certificate matching the broker hostname or IP. Plain MQTT exposes credentials and commands to anyone able to observe the connection.
+
+Replace `<id>` with your device ID and adjust the paths for any migration overrides. Only trusted controllers should publish commands.
+
+| Bridge permission | Topics |
+| --- | --- |
+| Read | `homeassistant/status`, `kallsup/<id>/+/set` |
+| Write | `kallsup/<id>/availability`, `kallsup/<id>/+/state` |
+| Write | `kallsup/<id>/battery/availability`, `kallsup/<id>/rssi/availability` |
+| Write | `homeassistant/+/kallsup_<id>/+/config` |
+
+Send commands without retain. The bridge ignores retained commands on subscription and republishes local state on reconnect. Home Assistant control is unavailable while MQTT is offline.
+
+## Operations
+
+The LaunchAgent runs from login to logout. The app lives at `~/Applications/KALLSUP-Bridge.app`. Logs rotate at approximately 1 MiB with five backups.
 
 ```bash
 launchctl print "gui/$(id -u)/local.kallsup.bridge"
 tail -n 50 "$HOME/Library/Logs/kallsup-bridge.log"
-launchctl kickstart -k "gui/$(id -u)/local.kallsup.bridge"
 ```
 
-Die Logrotation hält eine aktive Datei und fünf Archive mit je etwa 1 MiB.
-Bei fehlender Ausgabe Namen und Adresse prüfen. Nach Änderungen an Python,
-PortAudio oder sounddevice die Hardwaretests wiederholen. Die Geräteprüfung
-benötigt den PortAudio-Streamzeiger und die macOS-spezifische Geräteabfrage.
+If the speaker is unavailable, check the exact name, address and macOS permissions. To restart the service after resolving a problem, run `launchctl kickstart -k "gui/$(id -u)/local.kallsup.bridge"`. This stops active playback.
 
 ### Tests
 
-```bash
-.venv/bin/python -m unittest -v
-```
-
-Die Standardtests verwenden Testdaten und überspringen drei Hardwaretests.
-Für die zusätzlichen stummen Tests zuerst die Bridge einrichten und den
-Lautsprecher verbinden. Außerhalb einer laufenden Wiedergabe ausführen.
+Run `.venv/bin/python -m unittest -v` for the default suite. Three hardware tests are skipped. After installation, with the paired speaker connected and playback idle, run the full suite with silent output.
 
 ```bash
 KALLSUP_HARDWARE_TEST=1 .venv/bin/python -m unittest -v
 ```
 
-### Deinstallation
+Repeat hardware tests after Python, sounddevice or PortAudio updates. Output verification uses the PortAudio stream pointer and a macOS-specific API. See [AGENTS.md](AGENTS.md) for the code map and development workflow.
 
-```bash
-launchctl bootout "gui/$(id -u)/local.kallsup.bridge"
-```
+### Uninstall
 
-Danach die Datei `~/Library/LaunchAgents/local.kallsup.bridge.plist` und
-die App aus dem Benutzerordner entfernen. Konfiguration, Logs und
-Projektordner separat entfernen, falls sie nicht mehr benötigt werden.
-Gespeicherte Discovery-Einträge können im Broker zurückbleiben.
+Run `launchctl bootout "gui/$(id -u)/local.kallsup.bridge"`. Remove `~/Library/LaunchAgents/local.kallsup.bridge.plist` and the app. Remove the configuration, logs and checkout separately if no longer needed. Retained discovery entries may remain on the broker.
 
-## Audiodateien
+## Audio
 
-Die beiden WAV-Quellen stammen aus OpenAI Sound. `prepare.py` bearbeitet
-sie zu den drei mitgelieferten Schleifen in `loops/`. Die Wiedergabe
-benötigt weder ein externes Medienkonto noch eine Internetverbindung.
-
-## Bestehende MQTT-Installation übernehmen
-
-Vor dem ersten Start können in der lokalen JSON-Konfiguration drei optionale
-Zeichenketten gesetzt werden. `topic_base` ersetzt das Präfix `kallsup/<id>`,
-`discovery_id` ersetzt `kallsup_<id>` in den Discovery-Themen, Geräte- und
-Entitätskennungen. `client_id` ersetzt die MQTT-Client-ID `kallsup-<id>`.
-Bei unveränderter Geräte-ID erhält ein erneutes Setup diese Einstellungen.
-Die bisherige Instanz vor der Übernahme stoppen. Niemals zwei Clients mit
-derselben MQTT-Client-ID gleichzeitig betreiben.
+OpenAI Sound provided the two source WAV files. `prepare.py` processes them into three loops under `loops/`. Playback uses the included files and requires no streaming account or internet access.

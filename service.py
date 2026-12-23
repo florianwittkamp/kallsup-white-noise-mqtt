@@ -26,14 +26,14 @@ CLIENT_ID = 'kallsup-' + DEVICE
 SPEAKER = 'KALLSUP'
 BASE = 'kallsup/' + DEVICE
 BUTTON_VOLUME = '20'
-BUTTON_SOUND = 'Rosa Rauschen'
+BUTTON_SOUND = 'Pink noise'
 START_VOLUME = '15'
 STATUS = BASE+'/availability'
-SOUNDS = {'Weißes Rauschen':'white','Rosa Rauschen':'pink','Braunes Rauschen':'brown'}
+SOUNDS = {'White noise':'white','Pink noise':'pink','Brown noise':'brown'}
 FIELDS = {
-    'power': ('switch','Wiedergabe', {}),
-    'sound': ('select','Rauschen', {'options':list(SOUNDS)}),
-    'volume': ('number','Lautstärke',dict(min=0,max=100,step=1,mode='slider',unit_of_measurement='%'))
+    'power': ('switch','Playback', {}),
+    'sound': ('select','Noise', {}),
+    'volume': ('number','Volume',dict(min=0,max=100,step=1,mode='slider',unit_of_measurement='%'))
 }
 
 def is_button(line, address):
@@ -48,7 +48,7 @@ def is_button(line, address):
 
 def listen(events, done, address):
     if not re.fullmatch(r'(?:[A-F0-9]{2}:){5}[A-F0-9]{2}',address):
-        print('Keine gültige KALLSUP-Adresse, Taste inaktiv')
+        print('Invalid speaker address. Button monitoring disabled.')
         return
     predicate = ('process == "bluetoothd" AND category == "Server.Remote" AND '
                  'eventMessage BEGINSWITH "Received AVRCP " AND '
@@ -84,14 +84,24 @@ def listen(events, done, address):
                     except subprocess.TimeoutExpired:
                         proc.kill()
         except (OSError, queue.Full) as exc:
-            print('KALLSUP-Tastenmonitor:',exc)
+            print('KALLSUP button monitor:',exc)
         finally:
             os.close(master)
             if slave >= 0:
                 os.close(slave)
         if not done.is_set():
-            print('KALLSUP-Tastenmonitor wird neu gestartet')
+            print('Restarting the KALLSUP button monitor')
             done.wait(5)
+
+DEFAULT_LABELS = tuple(SOUNDS)
+
+def sound_map(cfg):
+    labels = cfg.get('sound_labels', DEFAULT_LABELS)
+    if (not isinstance(labels, (list, tuple)) or len(labels) != 3 or
+            not all(isinstance(x, str) and x.strip() and len(x.encode()) <= 64 for x in labels)
+            or len(set(labels)) != 3):
+        raise ValueError('Provide three distinct MQTT noise labels of up to 64 bytes each')
+    return dict(zip(labels, ('white','pink','brown')))
 
 def validate(cfg):
     host = cfg['host']
@@ -102,27 +112,29 @@ def validate(cfg):
         if (len(host) > 253 or re.fullmatch(r'[0-9.]+', host) or
                 not all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', label)
                         for label in labels)):
-            raise ValueError('IP-Adresse oder DNS-Name ohne Protokoll und Port erwartet')
+            raise ValueError('Enter an IP address or DNS name without a scheme or port')
     if not 1 <= cfg['port'] <= 65535 or type(cfg['tls']) is not bool:
-        raise ValueError('Ungültiger Port oder TLS-Modus')
+        raise ValueError('Invalid port or TLS mode')
     if not cfg['user'] or not cfg['password'] or not cfg['speaker']:
-        raise ValueError('Benutzer, Passwort und Lautsprechername sind erforderlich')
+        raise ValueError('Username, password and speaker name are required')
     if not re.fullmatch(r'(?:[A-F0-9]{2}:){5}[A-F0-9]{2}',cfg['address']):
-        raise ValueError('Bluetooth-Adresse mit sechs Hexadezimalpaaren erwartet')
+        raise ValueError('Enter a Bluetooth address with six hexadecimal pairs')
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,39}',cfg['device']):
-        raise ValueError('Geräte-ID mit 1–40 Kleinbuchstaben, Zahlen, - oder _ erwartet')
-    if cfg['button_sound'] not in SOUNDS or not all(
+        raise ValueError('Use 1 to 40 lowercase letters, digits, hyphens or underscores. Start with a letter or digit.')
+    if cfg['button_sound'] not in sound_map(cfg) or not all(
             0 <= cfg[key] <= 100 for key in ('button_volume','start_volume')):
-        raise ValueError('Ungültige Rauschart oder Lautstärke')
+        raise ValueError('Invalid noise type or volume')
     for key, pattern in [('topic_base',r'[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*'),
                          ('discovery_id',r'[a-zA-Z0-9_-]+'), ('client_id',r'[a-zA-Z0-9_-]+')]:
         if key in cfg and not re.fullmatch(pattern, cfg[key]):
-            raise ValueError(f'Ungültige MQTT-Einstellung: {key}')
+            raise ValueError(f'Invalid MQTT setting: {key}')
     return cfg
 
 def configure(cfg):
+    global SOUNDS
     global DISCOVERY_ID, CLIENT_ID, DEVICE, SPEAKER, BASE, STATUS, BUTTON_SOUND, BUTTON_VOLUME, START_VOLUME
     validate(cfg)
+    SOUNDS = sound_map(cfg)
     DEVICE, SPEAKER = cfg['device'], cfg['speaker']
     BASE = cfg.get('topic_base', 'kallsup/' + DEVICE)
     DISCOVERY_ID = cfg.get('discovery_id', 'kallsup_' + DEVICE)
@@ -139,62 +151,65 @@ def setup():
         suffix = f' [{default}]' if default else ''
         return input(prompt+suffix+': ').strip() or default
 
-    if CONFIG.exists() and ask('Bestehende Konfiguration ersetzen? (ja/nein)','nein') != 'ja':
+    if CONFIG.exists() and ask('Replace existing settings? (yes/no)','no') != 'yes':
         return
     try:
-        host = ask('MQTT-Broker (IP-Adresse oder Hostname)')
-        mode = ask('TLS verwenden? (ja/nein)','ja').lower()
-        if mode not in ('ja','nein'):
-            raise ValueError('Bitte ja oder nein eingeben')
-        tls = mode == 'ja'
+        host = ask('MQTT broker (IP address or hostname)')
+        mode = ask('Use TLS? (yes/no)','yes').lower()
+        if mode not in ('yes','no'):
+            raise ValueError('Enter yes or no')
+        tls = mode == 'yes'
         if not tls:
-            print('Achtung: Benutzername, Passwort und Befehle werden unverschlüsselt übertragen.')
-        port = int(ask('MQTT-Port','8883' if tls else '1883'))
-        user = ask('MQTT-Benutzer')
-        password = getpass.getpass('MQTT-Passwort: ')
-        speaker = ask('Bluetooth-Name wie in macOS','KALLSUP')
-        address = ask('Bluetooth-Adresse (AA:BB:CC:DD:EE:FF)').upper().replace('-',':')
-        device = ask('Stabile MQTT-Geräte-ID','speaker')
-        start_volume = int(ask('Startlautstärke in Prozent','15'))
-        options = list(SOUNDS)
-        choice = ask('Taste: 1 Weiß, 2 Rosa, 3 Braun','2')
+            print('Warning: credentials and commands will travel over an unencrypted connection.')
+        port = int(ask('MQTT port','8883' if tls else '1883'))
+        user = ask('MQTT username')
+        password = getpass.getpass('MQTT password: ')
+        speaker = ask('Bluetooth name as shown in macOS','KALLSUP')
+        address = ask('Bluetooth address (AA:BB:CC:DD:EE:FF)').upper().replace('-',':')
+        device = ask('Stable MQTT device ID','speaker')
+        start_volume = int(ask('Startup volume (%)','15'))
+        options = DEFAULT_LABELS
+        choice = ask('Button noise: 1 white, 2 pink, 3 brown','2')
         if choice not in ('1','2','3'):
-            raise ValueError('Rauschart 1, 2 oder 3 erwartet')
-        button_volume = int(ask('Tastenlautstärke in Prozent','20'))
+            raise ValueError('Choose 1, 2 or 3')
+        button_volume = int(ask('Button volume (%)','20'))
         config = validate(dict(host=host,port=port,tls=tls,user=user,password=password,
                                speaker=speaker,address=address,device=device,
                                start_volume=start_volume,button_sound=options[int(choice)-1],
                                button_volume=button_volume))
     except ValueError as exc:
-        sys.exit(f'Keine Änderung: {exc}')
+        sys.exit(f'Settings unchanged: {exc}')
     if CONFIG.exists():
         previous = json.loads(CONFIG.read_text())
         if previous.get('device') == device:
             for field in ('topic_base','discovery_id','client_id'):
                 if field in previous:
                     config[field] = previous[field]
+            if 'sound_labels' in previous:
+                config['sound_labels'] = previous['sound_labels']
+                config['button_sound'] = list(sound_map(config))[int(choice)-1]
             validate(config)
     CONFIG.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     with tempfile.NamedTemporaryFile('w',dir=CONFIG.parent,delete=False) as f:
         json.dump(config,f)
     os.replace(f.name,CONFIG)
-    print('Konfiguration gespeichert. Zum Aktivieren ./install.sh ausführen.')
+    print('Settings saved. Run ./install.sh to activate them.')
 
 def reconnect(address, audio, done):
     try:
         if audio.connected():
-            print('KALLSUP: bereits verbunden')
+            print('KALLSUP: already connected')
             return
         subprocess.run(['./reconnect', address], check=True, timeout=15)
         for _ in range(10):
             if done.wait(1):
                 return
             if audio.connected():
-                print('KALLSUP: Audioausgang wieder verbunden')
+                print('KALLSUP: audio output reconnected')
                 return
-        print('KALLSUP: Bluetooth-Audioausgang weiterhin nicht verfügbar')
+        print('KALLSUP: Bluetooth audio output still unavailable')
     except (OSError, subprocess.SubprocessError) as exc:
-        print('KALLSUP: Verbindungsversuch fehlgeschlagen:', type(exc).__name__)
+        print('KALLSUP: connection attempt failed:', type(exc).__name__)
 
 def log_handler(path, limit=1024*1024):
     handler = RotatingFileHandler(path, maxBytes=limit, backupCount=5, encoding='utf-8')
@@ -216,7 +231,7 @@ def start_logging():
     os.dup2(writer, 1)
     os.dup2(writer, 2)
     os.close(writer)
-    print('KALLSUP-Dienst gestartet',flush=True)
+    print('KALLSUP service started',flush=True)
 
 def read_rssi(address):
     try:
@@ -285,6 +300,8 @@ class Controller:
 
     def discover(self):
         for key,(domain,name,extra) in FIELDS.items():
+            if key == 'sound':
+                extra = {'options':list(SOUNDS)}
             cfg = dict(name=name,unique_id=f'{DISCOVERY_ID}_'+key,
                        device=dict(identifiers=[DISCOVERY_ID],name=SPEAKER),
                        availability_topic=STATUS,command_topic=f'{BASE}/{key}/set',
@@ -295,7 +312,7 @@ class Controller:
                       availability_topic=STATUS,state_topic=BASE+'/bluetooth/state')
         self.client.publish(f'homeassistant/binary_sensor/{DISCOVERY_ID}/bluetooth/config',
                             json.dumps(sensor),1,True)
-        battery = dict(name='Akkustand', unique_id=f'{DISCOVERY_ID}_battery',
+        battery = dict(name='Battery level', unique_id=f'{DISCOVERY_ID}_battery',
                        device=cfg['device'], device_class='battery', state_class='measurement',
                        unit_of_measurement='%', state_topic=BASE+'/battery/state',
                        availability_mode='all', availability=[dict(topic=STATUS),
@@ -303,7 +320,7 @@ class Controller:
         self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/battery/config',
                             json.dumps(battery),1,True)
         self.publish_battery()
-        signal_sensor = dict(name='Bluetooth-Signalstärke', unique_id=f'{DISCOVERY_ID}_rssi',
+        signal_sensor = dict(name='Bluetooth signal strength', unique_id=f'{DISCOVERY_ID}_rssi',
                              device=cfg['device'], device_class='signal_strength',
                              entity_category='diagnostic', state_class='measurement',
                              unit_of_measurement='dBm', state_topic=BASE+'/rssi/state',
@@ -312,7 +329,7 @@ class Controller:
         self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/rssi/config',
                             json.dumps(signal_sensor),1,True)
         self.publish_rssi()
-        button = dict(name='Neu verbinden', unique_id=f'{DISCOVERY_ID}_reconnect',
+        button = dict(name='Reconnect', unique_id=f'{DISCOVERY_ID}_reconnect',
                       device=cfg['device'], icon='mdi:bluetooth-connect',
                       availability_topic=STATUS, command_topic=BASE+'/reconnect/set',
                       payload_press='PRESS', retain=False)
@@ -332,7 +349,7 @@ class Controller:
         # Keep the switch cancellable on both dashboards during recovery.
         self.state['power'] = 'ON'
         self.publish()
-        print('Bluetooth unterbrochen, Wiederaufnahme höchstens 15 Minuten')
+        print('Bluetooth disconnected. Waiting up to 15 minutes to resume playback.')
 
     def recover(self, worker_idle):
         if not self.pending:
@@ -341,7 +358,7 @@ class Controller:
         if now >= self.pending[0] or time.time() >= self.pending[1]:
             self.stop()
             self.publish()
-            print('Wiederaufnahme abgelaufen')
+            print('Playback recovery window expired')
         elif self.connected and now >= self.next_start:
             deadline = self.pending
             self.start(fade=True)
@@ -350,7 +367,7 @@ class Controller:
                 self.state['power'] = 'ON'
                 self.next_start = now + 5
             else:
-                print('KALLSUP: Wiedergabe wieder aufgenommen')
+                print('KALLSUP: playback resumed')
             self.publish()
         elif not self.connected and worker_idle and now >= self.next_retry:
             self.next_retry = now + next(self.retry_delays, 300)
@@ -367,7 +384,7 @@ class Controller:
                 self.publish()
                 return
         if time.monotonic() >= self.volume_wait:
-            print('Keine Lautstärkebestätigung, Wiedergabe gestoppt')
+            print('No volume acknowledgement. Playback stopped.')
             self.stop()
             self.publish()
 
@@ -417,7 +434,7 @@ class Controller:
             self.state.update(sound=BUTTON_SOUND, volume=BUTTON_VOLUME)
             self.start()
         self.publish()
-        print('KALLSUP-Taste:', self.state['power'])
+        print('KALLSUP button:', self.state['power'])
 
     def command(self,key,value):
         if key=='power' and value=='OFF':
@@ -481,11 +498,11 @@ def run():
 
     def failed(*_):
         import sys
-        print("MQTT-Verbindung fehlgeschlagen:", sys.exc_info()[1], flush=True)
+        print("MQTT connection failed:", sys.exc_info()[1], flush=True)
     c.on_connect_fail=failed
     c.on_connect=connect
     c.on_message=message
-    c.on_disconnect=lambda *_: print('MQTT getrennt, lokale Wiedergabe bleibt aktiv')
+    c.on_disconnect=lambda *_: print('MQTT disconnected. Local playback continues.')
     if config['tls']:
         c.tls_set()
     c.connect_async(config['host'],config['port'],20)

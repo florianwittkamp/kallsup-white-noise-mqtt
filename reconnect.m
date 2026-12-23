@@ -9,7 +9,7 @@ int main(int argc, const char **argv) {
         IOBluetoothDevice *speaker = [IOBluetoothDevice deviceWithAddressString:
             [NSString stringWithUTF8String:argv[1]]];
         if (!speaker || !speaker.isPaired || ![speaker.name isEqualToString:NSProcessInfo.processInfo.environment[@"KALLSUP_NAME"]]) {
-            fprintf(stderr, "KALLSUP: Kopplung nicht gefunden.\n");
+            fprintf(stderr, "KALLSUP: Paired speaker not found.\n");
             return 3;
         }
         if (signal) {
@@ -29,7 +29,7 @@ int main(int argc, const char **argv) {
         if (speaker.isConnected) return 0;
         IOReturn result = [speaker openConnection];
         if (result != kIOReturnSuccess && !speaker.isConnected) {
-            fprintf(stderr, "KALLSUP: Bluetooth-Verbindung fehlgeschlagen (%x)\n", result);
+            fprintf(stderr, "KALLSUP: Bluetooth connection failed (%x)\n", result);
             return 4;
         }
         return 0;

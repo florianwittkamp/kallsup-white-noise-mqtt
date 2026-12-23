@@ -19,7 +19,7 @@ def stream_device(stream):
 def output(remote, callback):
     expected = remote.speakerOutput()
     if not expected:
-        raise RuntimeError('Konfigurierter KALLSUP fehlt')
+        raise RuntimeError('Configured speaker is unavailable')
     for device in sd.query_devices():
         if device['name'] != os.environ.get('KALLSUP_NAME', 'KALLSUP') or device['max_output_channels'] < 2:
             continue
@@ -36,7 +36,7 @@ def output(remote, callback):
             stream.close()
             raise
         stream.close()
-    raise RuntimeError('Kein verifizierter KALLSUP-Ausgang')
+    raise RuntimeError('No verified speaker output')
 
 def read_volume(fd):
     # Each byte is one complete command. Discard superseded slider positions.
@@ -44,7 +44,7 @@ def read_volume(fd):
     if not data:
         return None
     if data[-1] > 100:
-        raise ValueError('Ungültiger Pegel')
+        raise ValueError('Invalid volume')
     return len(data), data[-1]
 
 def fade_gain(volume, frames_played, fade_frames):

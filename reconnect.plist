@@ -2,5 +2,5 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.kallsup.bridge.reconnect</string>
 <key>CFBundleName</key><string>KALLSUP</string>
-<key>NSBluetoothAlwaysUsageDescription</key><string>Auf Knopfdruck den gekoppelten KALLSUP verbinden.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Reconnect the paired speaker on request.</string>
 </dict></plist>
