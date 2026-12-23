@@ -21,6 +21,8 @@ import paho.mqtt.client as mqtt
 
 CONFIG = Path.home()/'.config/kallsup-bridge/config.json'
 DEVICE = 'speaker'
+DISCOVERY_ID = 'kallsup_' + DEVICE
+CLIENT_ID = 'kallsup-' + DEVICE
 SPEAKER = 'KALLSUP'
 BASE = 'kallsup/' + DEVICE
 BUTTON_VOLUME = '20'
@@ -112,13 +114,19 @@ def validate(cfg):
     if cfg['button_sound'] not in SOUNDS or not all(
             0 <= cfg[key] <= 100 for key in ('button_volume','start_volume')):
         raise ValueError('Ungültige Rauschart oder Lautstärke')
+    for key, pattern in [('topic_base',r'[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*'),
+                         ('discovery_id',r'[a-zA-Z0-9_-]+'), ('client_id',r'[a-zA-Z0-9_-]+')]:
+        if key in cfg and not re.fullmatch(pattern, cfg[key]):
+            raise ValueError(f'Ungültige MQTT-Einstellung: {key}')
     return cfg
 
 def configure(cfg):
-    global DEVICE, SPEAKER, BASE, STATUS, BUTTON_SOUND, BUTTON_VOLUME, START_VOLUME
+    global DISCOVERY_ID, CLIENT_ID, DEVICE, SPEAKER, BASE, STATUS, BUTTON_SOUND, BUTTON_VOLUME, START_VOLUME
     validate(cfg)
     DEVICE, SPEAKER = cfg['device'], cfg['speaker']
-    BASE = 'kallsup/' + DEVICE
+    BASE = cfg.get('topic_base', 'kallsup/' + DEVICE)
+    DISCOVERY_ID = cfg.get('discovery_id', 'kallsup_' + DEVICE)
+    CLIENT_ID = cfg.get('client_id', 'kallsup-' + DEVICE)
     STATUS = BASE + '/availability'
     BUTTON_SOUND = cfg['button_sound']
     BUTTON_VOLUME = str(cfg['button_volume'])
@@ -159,6 +167,13 @@ def setup():
                                button_volume=button_volume))
     except ValueError as exc:
         sys.exit(f'Keine Änderung: {exc}')
+    if CONFIG.exists():
+        previous = json.loads(CONFIG.read_text())
+        if previous.get('device') == device:
+            for field in ('topic_base','discovery_id','client_id'):
+                if field in previous:
+                    config[field] = previous[field]
+            validate(config)
     CONFIG.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     with tempfile.NamedTemporaryFile('w',dir=CONFIG.parent,delete=False) as f:
         json.dump(config,f)
@@ -270,38 +285,38 @@ class Controller:
 
     def discover(self):
         for key,(domain,name,extra) in FIELDS.items():
-            cfg = dict(name=name,unique_id=f'kallsup_{DEVICE}_'+key,
-                       device=dict(identifiers=['kallsup_'+DEVICE],name=SPEAKER),
+            cfg = dict(name=name,unique_id=f'{DISCOVERY_ID}_'+key,
+                       device=dict(identifiers=[DISCOVERY_ID],name=SPEAKER),
                        availability_topic=STATUS,command_topic=f'{BASE}/{key}/set',
                        state_topic=f'{BASE}/{key}/state',**extra)
-            self.client.publish(f'homeassistant/{domain}/kallsup_{DEVICE}/{key}/config',json.dumps(cfg),1,True)
-        sensor = dict(name='Bluetooth',unique_id=f'kallsup_{DEVICE}_bluetooth',
+            self.client.publish(f'homeassistant/{domain}/{DISCOVERY_ID}/{key}/config',json.dumps(cfg),1,True)
+        sensor = dict(name='Bluetooth',unique_id=f'{DISCOVERY_ID}_bluetooth',
                       device=cfg['device'],device_class='connectivity',
                       availability_topic=STATUS,state_topic=BASE+'/bluetooth/state')
-        self.client.publish(f'homeassistant/binary_sensor/kallsup_{DEVICE}/bluetooth/config',
+        self.client.publish(f'homeassistant/binary_sensor/{DISCOVERY_ID}/bluetooth/config',
                             json.dumps(sensor),1,True)
-        battery = dict(name='Akkustand', unique_id=f'kallsup_{DEVICE}_battery',
+        battery = dict(name='Akkustand', unique_id=f'{DISCOVERY_ID}_battery',
                        device=cfg['device'], device_class='battery', state_class='measurement',
                        unit_of_measurement='%', state_topic=BASE+'/battery/state',
                        availability_mode='all', availability=[dict(topic=STATUS),
                            dict(topic=BASE+'/battery/availability')])
-        self.client.publish(f'homeassistant/sensor/kallsup_{DEVICE}/battery/config',
+        self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/battery/config',
                             json.dumps(battery),1,True)
         self.publish_battery()
-        signal_sensor = dict(name='Bluetooth-Signalstärke', unique_id=f'kallsup_{DEVICE}_rssi',
+        signal_sensor = dict(name='Bluetooth-Signalstärke', unique_id=f'{DISCOVERY_ID}_rssi',
                              device=cfg['device'], device_class='signal_strength',
                              entity_category='diagnostic', state_class='measurement',
                              unit_of_measurement='dBm', state_topic=BASE+'/rssi/state',
                              availability_mode='all', availability=[dict(topic=STATUS),
                                  dict(topic=BASE+'/rssi/availability')])
-        self.client.publish(f'homeassistant/sensor/kallsup_{DEVICE}/rssi/config',
+        self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/rssi/config',
                             json.dumps(signal_sensor),1,True)
         self.publish_rssi()
-        button = dict(name='Neu verbinden', unique_id=f'kallsup_{DEVICE}_reconnect',
+        button = dict(name='Neu verbinden', unique_id=f'{DISCOVERY_ID}_reconnect',
                       device=cfg['device'], icon='mdi:bluetooth-connect',
                       availability_topic=STATUS, command_topic=BASE+'/reconnect/set',
                       payload_press='PRESS', retain=False)
-        self.client.publish(f'homeassistant/button/kallsup_{DEVICE}/reconnect/config',
+        self.client.publish(f'homeassistant/button/{DISCOVERY_ID}/reconnect/config',
                             json.dumps(button),1,True)
         self.update_connection(self.connected, force=True)
         self.publish()
@@ -439,7 +454,7 @@ def run():
             return
     config=json.loads(CONFIG.read_text())
     configure(config)
-    c=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id='kallsup-'+DEVICE)
+    c=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id=CLIENT_ID)
     c.username_pw_set(config['user'],config['password'])
     c.will_set(STATUS,'offline',1,True)
     c.max_queued_messages_set(50)

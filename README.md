@@ -156,3 +156,13 @@ Gespeicherte Discovery-Einträge können im Broker zurückbleiben.
 Die beiden WAV-Quellen stammen aus OpenAI Sound. `prepare.py` bearbeitet
 sie zu den drei mitgelieferten Schleifen in `loops/`. Die Wiedergabe
 benötigt weder ein externes Medienkonto noch eine Internetverbindung.
+
+## Bestehende MQTT-Installation übernehmen
+
+Vor dem ersten Start können in der lokalen JSON-Konfiguration drei optionale
+Zeichenketten gesetzt werden. `topic_base` ersetzt das Präfix `kallsup/<id>`,
+`discovery_id` ersetzt `kallsup_<id>` in den Discovery-Themen, Geräte- und
+Entitätskennungen. `client_id` ersetzt die MQTT-Client-ID `kallsup-<id>`.
+Bei unveränderter Geräte-ID erhält ein erneutes Setup diese Einstellungen.
+Die bisherige Instanz vor der Übernahme stoppen. Niemals zwei Clients mit
+derselben MQTT-Client-ID gleichzeitig betreiben.

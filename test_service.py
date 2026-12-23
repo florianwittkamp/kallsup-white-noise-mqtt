@@ -298,7 +298,7 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(cfg['address'],'02:AA:BB:CC:DD:EE')
                 self.assertEqual(cfg['port'],port)
                 self.assertEqual(cfg['tls'],mode=='ja')
-                with patch.dict(os.environ), patch.multiple(service, DEVICE='', SPEAKER='', BASE='',
+                with patch.dict(os.environ), patch.multiple(service, DISCOVERY_ID='', CLIENT_ID='', DEVICE='', SPEAKER='', BASE='',
                          STATUS='', BUTTON_SOUND='', BUTTON_VOLUME='', START_VOLUME=''):
                     service.configure(cfg)
                     c=Controller(Mock())
@@ -309,7 +309,18 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual(json.loads(payload)['command_topic'],'kallsup/test_box/power/set')
                     self.assertEqual(c.state['volume'],'12')
                     self.assertEqual(service.BUTTON_SOUND,'Braunes Rauschen')
+                    service.configure(dict(cfg, topic_base='existing/audio',
+                                           discovery_id='existing_audio', client_id='existing-audio'))
+                    c.client.reset_mock()
+                    c.discover()
+                    topic,payload,*_=c.client.publish.call_args_list[0].args
+                    config=json.loads(payload)
+                    self.assertEqual(topic,'homeassistant/switch/existing_audio/power/config')
+                    self.assertEqual(config['device']['identifiers'],['existing_audio'])
+                    self.assertEqual(config['unique_id'],'existing_audio_power')
+                    self.assertEqual(config['command_topic'],'existing/audio/power/set')
+                    self.assertEqual(service.CLIENT_ID,'existing-audio')
                 for key,value in [('host','https://bad'),('port',0),('device','topic/#'),
-                                  ('address','bad'),('button_volume',101)]:
+                                  ('address','bad'),('button_volume',101),('topic_base','bad/#')]:
                     with self.assertRaises(ValueError):
                         service.validate({**cfg,key:value})
