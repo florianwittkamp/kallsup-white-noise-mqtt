@@ -115,4 +115,4 @@ The two source recordings, `white.wav` and `brown.wav`, were generated with Open
 ## License
 
 The source code and documentation are available under the [MIT License](LICENSE).
-The WAV recordings, processed loops and logo are separate assets outside this license.
+The [Audio License](AUDIO-LICENSE.md) covers the source WAV files and processed loops. Neither license covers the project logo.
