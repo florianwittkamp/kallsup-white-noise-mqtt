@@ -28,6 +28,8 @@ BASE = 'kallsup/' + DEVICE
 BUTTON_VOLUME = '20'
 BUTTON_SOUND = 'Pink noise'
 START_VOLUME = '15'
+MAX_VOLUME = 100
+PLAYBACK_STATES = ('idle', 'playing', 'disconnected', 'reconnecting', 'recovering', 'error')
 STATUS = BASE+'/availability'
 SOUNDS = {'White noise':'white','Pink noise':'pink','Brown noise':'brown'}
 FIELDS = {
@@ -113,7 +115,7 @@ def validate(cfg):
                 not all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', label)
                         for label in labels)):
             raise ValueError('Enter an IP address or DNS name without a scheme or port')
-    if not 1 <= cfg['port'] <= 65535 or type(cfg['tls']) is not bool:
+    if type(cfg['port']) is not int or not 1 <= cfg['port'] <= 65535 or type(cfg['tls']) is not bool:
         raise ValueError('Invalid port or TLS mode')
     if not cfg['user'] or not cfg['password'] or not cfg['speaker']:
         raise ValueError('Username, password and speaker name are required')
@@ -121,8 +123,11 @@ def validate(cfg):
         raise ValueError('Enter a Bluetooth address with six hexadecimal pairs')
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,39}',cfg['device']):
         raise ValueError('Use 1 to 40 lowercase letters, digits, hyphens or underscores. Start with a letter or digit.')
+    limit = cfg.get('max_volume', 100)
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError('Maximum volume must be an integer from 1 to 100')
     if cfg['button_sound'] not in sound_map(cfg) or not all(
-            0 <= cfg[key] <= 100 for key in ('button_volume','start_volume')):
+            type(cfg[key]) is int and 0 <= cfg[key] <= 100 for key in ('button_volume','start_volume')):
         raise ValueError('Invalid noise type or volume')
     for key, pattern in [('topic_base',r'[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*'),
                          ('discovery_id',r'[a-zA-Z0-9_-]+'), ('client_id',r'[a-zA-Z0-9_-]+')]:
@@ -131,7 +136,7 @@ def validate(cfg):
     return cfg
 
 def configure(cfg):
-    global SOUNDS
+    global SOUNDS, MAX_VOLUME
     global DISCOVERY_ID, CLIENT_ID, DEVICE, SPEAKER, BASE, STATUS, BUTTON_SOUND, BUTTON_VOLUME, START_VOLUME
     validate(cfg)
     SOUNDS = sound_map(cfg)
@@ -141,10 +146,47 @@ def configure(cfg):
     CLIENT_ID = cfg.get('client_id', 'kallsup-' + DEVICE)
     STATUS = BASE + '/availability'
     BUTTON_SOUND = cfg['button_sound']
-    BUTTON_VOLUME = str(cfg['button_volume'])
-    START_VOLUME = str(cfg['start_volume'])
+    MAX_VOLUME = cfg.get('max_volume', 100)
+    BUTTON_VOLUME = str(min(MAX_VOLUME, cfg['button_volume']))
+    START_VOLUME = str(min(MAX_VOLUME, cfg['start_volume']))
     os.environ['KALLSUP_ADDRESS'] = cfg['address']
     os.environ['KALLSUP_NAME'] = SPEAKER
+
+def bluetooth_devices():
+    try:
+        result = subprocess.run(['/usr/sbin/system_profiler', 'SPBluetoothDataType', '-json'],
+                                capture_output=True, check=True, timeout=15)
+        groups = json.loads(result.stdout)['SPBluetoothDataType']
+        devices = {}
+        for key in ('device_connected', 'device_not_connected'):
+            for group in groups:
+                for record in group.get(key, []):
+                    for name, info in record.items():
+                        address = info.get('device_address', '').upper().replace('-', ':')
+                        if name.strip() and re.fullmatch(r'(?:[A-F0-9]{2}:){5}[A-F0-9]{2}', address):
+                            devices.setdefault(address, (name, address, key == 'device_connected'))
+        return list(devices.values())
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def choose_speaker(ask):
+    devices = bluetooth_devices()
+    if devices:
+        print('Select your speaker from known Bluetooth devices (not all support audio).')
+        for index, (name, address, connected) in enumerate(devices, 1):
+            status = 'connected' if connected else 'disconnected'
+            print(f'{index}. {name!r} ({address[-5:]}, {status})')
+        choice = int(ask('Device number, or 0 for manual entry', '0'))
+        if not 0 <= choice <= len(devices):
+            raise ValueError('Invalid device number')
+        if choice:
+            return devices[choice-1][:2]
+    else:
+        print('Bluetooth inventory unavailable. Enter the speaker manually.')
+    return (ask('Bluetooth name as shown in macOS', 'KALLSUP'),
+            ask('Bluetooth address (AA:BB:CC:DD:EE:FF)').upper().replace('-', ':'))
+
 
 def setup():
     def ask(prompt, default=''):
@@ -164,23 +206,23 @@ def setup():
         port = int(ask('MQTT port','8883' if tls else '1883'))
         user = ask('MQTT username')
         password = getpass.getpass('MQTT password: ')
-        speaker = ask('Bluetooth name as shown in macOS','KALLSUP')
-        address = ask('Bluetooth address (AA:BB:CC:DD:EE:FF)').upper().replace('-',':')
+        speaker, address = choose_speaker(ask)
         device = ask('Stable MQTT device ID','speaker')
-        start_volume = int(ask('Startup volume (%)','15'))
+        previous = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+        limit = int(ask('Maximum software volume (%)', str(previous.get('max_volume', 100))))
+        start_volume = int(ask('Startup volume (%)', str(min(15, limit))))
         options = DEFAULT_LABELS
         choice = ask('Button noise: 1 white, 2 pink, 3 brown','2')
         if choice not in ('1','2','3'):
             raise ValueError('Choose 1, 2 or 3')
-        button_volume = int(ask('Button volume (%)','20'))
+        button_volume = int(ask('Button volume (%)', str(min(20, limit))))
         config = validate(dict(host=host,port=port,tls=tls,user=user,password=password,
                                speaker=speaker,address=address,device=device,
                                start_volume=start_volume,button_sound=options[int(choice)-1],
-                               button_volume=button_volume))
+                               button_volume=button_volume, max_volume=limit))
     except ValueError as exc:
         sys.exit(f'Settings unchanged: {exc}')
     if CONFIG.exists():
-        previous = json.loads(CONFIG.read_text())
         if previous.get('device') == device:
             for field in ('topic_base','discovery_id','client_id'):
                 if field in previous:
@@ -265,11 +307,30 @@ class Controller:
         self.volume_seq = 0
         self.exit_seen = None
         self.connected = False
+        self.failed = False
+        self.reconnecting = False
+        self.last_status = None
         self.battery = None
         self.rssi = None
         self.state = dict(power='OFF',sound=next(iter(SOUNDS)),volume=START_VOLUME)
 
+    def playback_status(self):
+        if self.pending:
+            return 'recovering'
+        if not self.connected:
+            return 'reconnecting' if self.reconnecting else 'disconnected'
+        if self.failed or self.exit_seen is not None:
+            return 'error'
+        return 'playing' if self.proc else 'idle'
+
+    def publish_status(self, force=False):
+        status = self.playback_status()
+        if force or status != self.last_status:
+            self.client.publish(BASE+'/playback_status/state', status, 1, True)
+            self.last_status = status
+
     def publish(self):
+        self.publish_status()
         for key,value in self.state.items():
             if key == 'volume' and self.volume_wait:
                 continue
@@ -284,6 +345,7 @@ class Controller:
         self.connected = connected
         if not connected and self.proc:
             self.interrupted()
+        self.publish_status()
         self.client.publish(BASE+'/bluetooth/state','ON' if connected else 'OFF',1,True)
 
     def publish_battery(self):
@@ -300,6 +362,8 @@ class Controller:
 
     def discover(self):
         for key,(domain,name,extra) in FIELDS.items():
+            if key == 'volume':
+                extra = dict(extra, max=MAX_VOLUME)
             if key == 'sound':
                 extra = {'options':list(SOUNDS)}
             cfg = dict(name=name,unique_id=f'{DISCOVERY_ID}_'+key,
@@ -307,6 +371,12 @@ class Controller:
                        availability_topic=STATUS,command_topic=f'{BASE}/{key}/set',
                        state_topic=f'{BASE}/{key}/state',**extra)
             self.client.publish(f'homeassistant/{domain}/{DISCOVERY_ID}/{key}/config',json.dumps(cfg),1,True)
+        playback = dict(name='Playback status', unique_id=f'{DISCOVERY_ID}_playback_status',
+                        device=cfg['device'], device_class='enum', options=PLAYBACK_STATES,
+                        availability_topic=STATUS, state_topic=BASE+'/playback_status/state')
+        self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/playback_status/config',
+                            json.dumps(playback), 1, True)
+        self.publish_status(force=True)
         sensor = dict(name='Bluetooth',unique_id=f'{DISCOVERY_ID}_bluetooth',
                       device=cfg['device'],device_class='connectivity',
                       availability_topic=STATUS,state_topic=BASE+'/bluetooth/state')
@@ -385,7 +455,7 @@ class Controller:
                 return
         if time.monotonic() >= self.volume_wait:
             print('No volume acknowledgement. Playback stopped.')
-            self.stop()
+            self.stop(failed=True)
             self.publish()
 
     def check_process(self, audio):
@@ -396,10 +466,11 @@ class Controller:
             elif self.exit_seen is None:
                 self.exit_seen = time.monotonic()
             elif time.monotonic() - self.exit_seen >= 4:
-                self.stop()
+                self.stop(failed=True)
                 self.publish()
 
-    def stop(self):
+    def stop(self, failed=False):
+        self.failed = failed
         self.pending = None
         self.volume_wait = None
         self.volume_seq = 0
@@ -425,7 +496,7 @@ class Controller:
         if select.select([p.stdout],[],[],5)[0] and p.stdout.read(9)==struct.pack('!QB',0,int(self.state['volume'])):
             self.state['power']='ON'
         else:
-            self.stop()
+            self.stop(failed=True)
 
     def button(self):
         if self.proc or self.pending:
@@ -452,7 +523,8 @@ class Controller:
                 return
             if not (0<=level<=100 and level.is_integer()):
                 return
-            self.state[key]=str(int(level))
+            level = min(int(level), MAX_VOLUME)
+            self.state[key]=str(level)
             if self.proc:
                 try:
                     self.volume_seq += 1
@@ -531,7 +603,9 @@ def run():
                         sample_task = threading.Thread(target=lambda: events.put(
                             ('sample',(read_battery(address), read_rssi(address)))),daemon=True)
                         sample_task.start()
+            player.reconnecting = bool(worker and worker.is_alive())
             player.check_process(audio)
+            player.publish_status()
             player.check_volume()
             if player.recover(not worker or not worker.is_alive()):
                 worker = threading.Thread(target=reconnect, args=(address,audio,done),daemon=True)

@@ -1,0 +1,136 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import doctor
+import installer
+import service as s
+
+
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.c = s.Controller(Mock())
+        self.addCleanup(self.c.stop)
+
+    def test_status_transitions(self):
+        c = self.c
+        c.discover()
+        configs = {a.args[0]: json.loads(a.args[1]) for a in c.client.publish.call_args_list
+                   if a.args[0].endswith('/config')}
+        status = configs['homeassistant/sensor/kallsup_speaker/playback_status/config']
+        self.assertEqual(len(configs), 8)
+        self.assertEqual(status['options'], list(s.PLAYBACK_STATES))
+        self.assertEqual(status['availability_topic'], s.STATUS)
+        self.assertEqual(status['unique_id'], 'kallsup_speaker_playback_status')
+        self.assertEqual(c.playback_status(), 'disconnected')
+        c.reconnecting = True
+        c.publish_status()
+        c.client.publish.assert_called_with(status['state_topic'], 'reconnecting', 1, True)
+        c.update_connection(True)
+        self.assertEqual(c.playback_status(), 'idle')
+        c.proc = Mock()
+        self.assertEqual(c.playback_status(), 'playing')
+        c.update_connection(False)
+        self.assertEqual(c.playback_status(), 'recovering')
+        c.update_connection(True)
+        c.command('power','OFF')
+        self.assertEqual(c.playback_status(), 'idle')
+
+    def test_failed_start(self):
+        self.c.update_connection(True)
+        with patch('service.subprocess.Popen'), patch('service.select.select',return_value=([],[],[])):
+            self.c.command('power','ON')
+        self.assertEqual(self.c.playback_status(), 'error')
+        self.c.command('power','OFF')
+        self.assertEqual(self.c.playback_status(), 'idle')
+
+    def test_rediscovery(self):
+        self.c.update_connection(True)
+        self.c.client.reset_mock()
+        self.c.discover()
+        self.c.client.publish.assert_any_call(s.BASE+'/playback_status/state', 'idle', 1, True)
+
+    def test_cap_all_controls(self):
+        limit = 9
+        cfg = dict(host='broker.example.org',port=8883,user='test',password='dummy',tls=True,
+                   device='speaker',speaker='KALLSUP',address='02:00:00:00:00:01',
+                   start_volume=15,button_volume=20,button_sound='Pink noise')
+        keys = 'MAX_VOLUME START_VOLUME BUTTON_VOLUME SOUNDS DEVICE SPEAKER BASE STATUS BUTTON_SOUND CLIENT_ID DISCOVERY_ID'
+        with patch.dict(os.environ), patch.multiple(s, **{k:getattr(s,k) for k in keys.split()}):
+            s.configure(dict(cfg,max_volume=limit))
+            c = s.Controller(Mock())
+            self.addCleanup(c.stop)
+            c.discover()
+            self.assertEqual(json.loads(c.client.publish.call_args_list[2].args[1])['max'],limit)
+            self.assertEqual(c.state['volume'],'9')
+            c.update_connection(True)
+            with patch.object(c,'start'):
+                c.button()
+                self.assertEqual(c.state['volume'],'9')
+            c.proc = Mock()
+            c.command('volume','99')
+            c.proc.stdin.write.assert_called_once_with(bytes([limit]))
+            c.update_connection(False)
+            c.update_connection(True)
+            with patch.object(c,'start') as start:
+                c.recover(True)
+                start.assert_called_once_with(fade=True)
+                self.assertEqual(c.state['volume'],'9')
+            for invalid in [0,101,-1,True,'10',1.5]:
+                with self.assertRaises(ValueError):
+                    s.validate(dict(cfg,max_volume=invalid))
+            s.configure(cfg)
+            self.assertEqual(s.MAX_VOLUME,100)
+
+    @patch('service.subprocess.run')
+    def test_picker(self, run):
+        def device(suffix):
+            return {'Speaker':{'device_address':'02-00-00-00-00-'+suffix}}
+        run.return_value.stdout = json.dumps({'SPBluetoothDataType':[
+            {'device_not_connected':[device('02'),device('01'),device('xx')]},
+            {'device_connected':[device('01')]}]})
+        self.assertEqual(len(s.bluetooth_devices()),2)
+        self.assertEqual(s.choose_speaker(Mock(return_value='2')), ('Speaker','02:00:00:00:00:02'))
+        with self.assertRaises(ValueError):
+            s.choose_speaker(Mock(return_value='-1'))
+
+    @patch('service.subprocess.run',side_effect=subprocess.TimeoutExpired('scan',15))
+    def test_manual_fallback(self, run):
+        self.assertEqual(s.choose_speaker(Mock(side_effect=['Manual','02-aa-bb-cc-dd-ee'])),
+                         ('Manual','02:AA:BB:CC:DD:EE'))
+
+    @patch('service.mqtt.Client')
+    def test_diagnostics(self, constructor):
+        client = constructor.return_value
+        client.subscribe.return_value = (0,1)
+        cfg = dict(host='broker.example.org',port=8883,user='sample',password='dummy',tls=True)
+        for denied in (True,False):
+            def respond():
+                client.on_connect(client,None,None,Mock(is_failure=False),None)
+                client.on_subscribe(client,None,1,[Mock(is_failure=False),Mock(is_failure=denied)],None)
+            client.loop_start.side_effect = respond
+            self.assertEqual(doctor.broker_check(s,cfg),not denied)
+            self.assertNotEqual(constructor.call_args.kwargs['client_id'],s.CLIENT_ID)
+            client.publish.assert_not_called()
+        self.assertEqual(client.disconnect.call_count,2)
+
+    @patch('installer.job_state',side_effect=[True,None])
+    @patch('installer.unload')
+    @patch('installer.load',side_effect=[RuntimeError('test'),None])
+    def test_rollback(self, load, unload, state):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root/'stage'
+            stage.mkdir()
+            new, old = stage/'job', root/'job'
+            old.write_text('previous')
+            new.write_text('new')
+            with patch.object(installer,'PLIST',old), self.assertRaises(RuntimeError):
+                installer.activate([(new,old)],stage)
+            self.assertEqual(old.read_text(),'previous')
+            self.assertEqual(load.call_count,2)
+            unload.assert_called_once()

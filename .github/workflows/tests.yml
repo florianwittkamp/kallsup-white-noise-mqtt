@@ -33,6 +33,13 @@ jobs:
           clang -fobjc-arc -framework Foundation -framework IOBluetooth \
             -Wl,-sectcreate,__TEXT,__info_plist,reconnect.plist reconnect.m -o reconnect
           clang -fsyntax-only -DPROJECT='"."' $(python3-config --includes) launcher.c
+      - name: Validate full installer on framework builds
+        run: |
+          if test -f "$(.venv/bin/python -c 'import sys; print(sys.base_prefix)')/Python"; then
+            ./install.sh --build-only
+          else
+            echo "::notice::Full app build requires a Python framework"
+          fi
       - name: Run unit tests without hardware
         env:
           KALLSUP_HARDWARE_TEST: '0'

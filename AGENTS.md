@@ -14,13 +14,14 @@ These instructions apply to the entire repository. Keep tracked documentation, c
 | File | Responsibility |
 | --- | --- |
 | `setup.sh`, `service.py` | Virtual environment, interactive settings, validation, atomic config write |
-| `install.sh`, `build-app.sh`, `launcher.c` | User LaunchAgent, locally signed app, isolated Python entry point |
+| `install.sh`, `installer.py`, `build-app.sh`, `launcher.c` | User LaunchAgent, locally signed app, isolated Python entry point |
 | `build-audio.sh`, `audio.m` | CoreAudio output identity, connection status and macOS media registration |
 | `reconnect.m`, `reconnect.plist` | Paired-device connection, battery and raw RSSI queries |
 | `service.py` | MQTT Discovery, event queue, controller state, recovery, AVRCP monitor, rotating logs |
 | `player.py` | Per-playback process, verified output, loop playback, gain ramp and acknowledgement protocol |
 | `prepare.py`, `loops/` | Offline WAV processing and shipped playback assets |
-| `test_service.py` | Unit tests, mocked failures and opt-in silent hardware tests |
+| `doctor.sh`, `doctor.py` | Read-only diagnostics with an optional isolated MQTT probe |
+| `test_service.py`, `test_bridge.py` | Unit tests, mocked failures and opt-in silent hardware tests |
 
 ## Runtime boundaries
 
@@ -54,7 +55,7 @@ For a fresh development checkout create a virtual environment with `python3 -m v
 - Add regression tests for changed behavior. Use mocks, temporary directories and controlled clocks for MQTT, configuration, subprocesses and recovery deadlines. Verify both positive and negative paths.
 - For native changes, compile in a scratch directory with the same flags as the build scripts. Verify the app signature and lint plists. Do not invoke the installer just to check compilation.
 - Only run the hardware suite when the speaker is idle and the user has authorized hardware testing. It opens real streams at volume zero. Use `KALLSUP_HARDWARE_TEST=1 .venv/bin/python -m unittest -v`. Never run the full bedtime or security scenes as a smoke test.
-- For an authorized deployment, record the current settings first. Verify one agent, one broker connection, the seven expected entities and their identifiers. Check the actual playback state after migration. Report any unverified physical behavior separately from simulated results.
+- For an authorized deployment, record the current settings first. Verify one agent, one broker connection, the eight expected entities and their identifiers. Check the actual playback state after migration. Report any unverified physical behavior separately from simulated results.
 
 ## Handoff
 

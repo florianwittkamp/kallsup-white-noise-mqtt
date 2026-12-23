@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-app="$HOME/Applications/KALLSUP-Bridge.app"
+app=${1:-"$HOME/Applications/KALLSUP-Bridge.app"}
 mkdir -p "$app/Contents/MacOS"
 .venv/bin/python - "$app" <<'PY'
 from pathlib import Path

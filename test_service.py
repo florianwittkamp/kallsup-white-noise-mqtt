@@ -18,7 +18,7 @@ class Tests(unittest.TestCase):
 
     def test_discovery(self):
         self.c.discover()
-        self.assertEqual(self.c.client.publish.call_count,14)
+        self.assertEqual(self.c.client.publish.call_count,16)
         self.assertEqual(self.c.state['power'],'OFF')
 
     @patch('service.subprocess.run')
@@ -284,14 +284,14 @@ class SetupTests(unittest.TestCase):
         from pathlib import Path
         for mode, port in [('yes',8883),('no',1883)]:
             answers = ['broker.example.org',mode,'','sample','Test Box',
-                       '02-aa-bb-cc-dd-ee','test_box','12','3','17']
+                       '02-aa-bb-cc-dd-ee','test_box','100','12','3','17']
             with tempfile.TemporaryDirectory() as root, \
                  patch.object(service,'CONFIG',Path(root)/'private/config.json'), \
                  patch('builtins.input',side_effect=answers), \
                  patch('service.getpass.getpass',return_value='dummy'), \
-                 patch('service.subprocess.run') as run:
+                 patch('service.bluetooth_devices',return_value=[]) as run:
                 service.setup()
-                run.assert_not_called()
+                run.assert_called_once()
                 cfg=json.loads(service.CONFIG.read_text())
                 self.assertEqual(service.CONFIG.stat().st_mode & 0o777,0o600)
                 self.assertEqual(service.CONFIG.parent.stat().st_mode & 0o777,0o700)

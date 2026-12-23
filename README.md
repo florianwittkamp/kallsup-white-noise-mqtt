@@ -28,7 +28,7 @@ Follow the steps below, or ask your AI coding assistant to set up and install th
 
 > Read [AGENTS.md](AGENTS.md) and this README, check the prerequisites on my Mac, then help me configure and install the bridge. Verify that Home Assistant detects the speaker without starting playback.
 
-1. Find the speaker's exact name and Bluetooth address with `system_profiler SPBluetoothDataType`. Keep the output private because it can identify other devices.
+1. Pair the speaker in macOS. Setup lists known Bluetooth devices with connected devices first. Choose the speaker by number. If the inventory is unavailable, or devices look alike, use manual entry and check the full address with `system_profiler SPBluetoothDataType`. Keep the output private.
 2. Run the following commands from the repository root.
 
    ```bash
@@ -37,7 +37,7 @@ Follow the steps below, or ask your AI coding assistant to set up and install th
    ```
 
 3. Allow Bluetooth and local network access for KALLSUP when macOS asks. You can review these permissions under **System Settings → Privacy & Security**.
-4. In Home Assistant, open **Settings → Devices & services → MQTT** and find the speaker by name. Check Bluetooth connectivity, set a low volume and turn on playback.
+4. Run `./doctor.sh` after granting permissions. In Home Assistant, open **Settings → Devices & services → MQTT** and find the speaker by name. Check Bluetooth connectivity, set a low volume and turn on playback.
 
 `setup.sh` creates a virtual environment and installs the pinned dependencies. To select a Python installation when creating the environment, run `PYTHON="$(brew --prefix python@3.15)/bin/python3.15" ./setup.sh`. Setup validates the input locally. The service checks connectivity after installation.
 
@@ -53,6 +53,7 @@ Follow the steps below, or ask your AI coding assistant to set up and install th
 | Bluetooth name | Exact name shown in macOS, including any custom name |
 | Bluetooth address | Six hex pairs, for example `02:00:00:00:00:01`. Hyphens also work. |
 | Device ID | Stable ID unique on this broker, for example `speaker` |
+| Maximum software volume | Integer from 1 to 100. Defaults to 100 for new and existing configurations without `max_volume`. |
 | Startup volume | Initial software volume. Playback starts off. |
 | Button noise and volume | Preset for a physical Play/Pause press while idle |
 
@@ -61,6 +62,8 @@ Settings are stored in `~/.config/kallsup-bridge/config.json` with file mode 600
 ## Controls and recovery
 
 - **Playback, noise and volume** control the local player. The player acknowledges the software level applied in its audio callback. Missing acknowledgements stop playback after two seconds. A percentage does not measure sound pressure.
+- **Maximum volume** limits the Home Assistant slider, startup level, physical button preset, resumed playback and direct MQTT commands. Valid requests above the ceiling are clamped. For example, set `"max_volume": 30` in the local settings and restart the agent to apply it. This does not control the speaker's hardware volume.
+- **Playback status** is a read-only MQTT enum on `kallsup/<id>/playback_status/state`. It reports `idle` (ready), `playing` (player started), `disconnected` (output missing), `reconnecting` (manual attempt), `recovering` (automatic resume pending) or `error` (player failure). The switch can remain on during recovery. The status tracks the player, not acoustic output.
 - **Play/Pause** starts the configured preset or stops playback. Detection depends on device-specific AVRCP entries in the macOS unified log. System updates can change their format. Other media apps may also respond.
 - **Bluetooth** reports whether the configured audio output is available. **Reconnect** makes one attempt to reach the paired speaker. It cannot power on a switched-off speaker.
 - **Battery level and Bluetooth signal strength** are sampled once per minute. Missing readings become unavailable. The optional macOS property `batteryPercentSingle` may change between releases. RSSI is measured in dBm.
@@ -91,6 +94,14 @@ tail -n 50 "$HOME/Library/Logs/kallsup-bridge.log"
 ```
 
 If the speaker is unavailable, check the exact name, address and macOS permissions. To restart the service after resolving a problem, run `launchctl kickstart -k "gui/$(id -u)/local.kallsup.bridge"`. This stops active playback.
+
+### Diagnostics and upgrades
+
+`./doctor.sh` checks the framework, developer tools, dependencies, configuration, Bluetooth output, app signature, reconnect helper and LaunchAgent. It authenticates with a temporary MQTT client ID and checks subscription acknowledgements without publishing or playing audio. A broker restricting client IDs may reject the probe. This does not verify publish permissions. Use `./doctor.sh --offline` to skip MQTT.
+
+Run `./install.sh --build-only` for a disposable build without touching the installed app, LaunchAgent or settings. Normal installation stages and verifies the build before unloading the agent. If activation fails, the installer tries to restore the previous app, native helpers and plist. It does not roll back Git changes, settings or Python dependencies. Keep a backup before upgrading and install while playback is idle.
+
+Dependabot checks Python dependencies and GitHub Actions weekly. Review changes and run hardware tests before merging audio stack updates.
 
 ### Tests
 
