@@ -1,8 +1,17 @@
+<p align="center">
+  <img src="assets/logo.png" width="144" alt="Crescent moon and a turquoise sound wave">
+</p>
+
 # KALLSUP White Noise MQTT
+
+[![Tests](https://github.com/florianwittkamp/kallsup-white-noise-mqtt/actions/workflows/tests.yml/badge.svg)](https://github.com/florianwittkamp/kallsup-white-noise-mqtt/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-3dd6ba)](LICENSE)
 
 Turn an IKEA KALLSUP Bluetooth speaker into a local white, pink or brown noise player. A macOS LaunchAgent plays the audio and exposes controls to Home Assistant through MQTT Discovery. Once playback starts, it continues through broker and Home Assistant outages.
 
-This independent project targets one paired speaker per macOS user. It was tested on Apple Silicon with a KALLSUP. Other speakers must expose a stereo CoreAudio output with a UID such as `AA-BB-CC-DD-EE-FF:output`. The bridge checks the device identity before starting the stream and during playback. It stops if it cannot verify the output.
+**Independent project.** This project is not affiliated with, endorsed by or sponsored by IKEA. Product names are used solely to identify compatible hardware.
+
+The bridge targets one paired speaker per macOS user. It was tested on Apple Silicon with a KALLSUP. Other speakers must expose a stereo CoreAudio output with a UID such as `AA-BB-CC-DD-EE-FF:output`. The bridge checks the device identity before starting the stream and during playback. It stops if it cannot verify the output.
 
 ## Requirements
 
@@ -96,6 +105,8 @@ If the speaker is unavailable, check the exact name, address and macOS permissio
 
 ### Tests
 
+[GitHub Actions](.github/workflows/tests.yml) checks the shell scripts and plist, builds the native audio and Bluetooth helpers, checks the launcher syntax and runs the default tests on macOS for pushes and pull requests. You can also start a run from the Actions tab. CI requires no broker credentials or paired speaker.
+
 Run `.venv/bin/python -m unittest -v` for the default suite. Three hardware tests are skipped. After installation, with the paired speaker connected and playback idle, run the full suite with silent output.
 
 ```bash
@@ -111,3 +122,9 @@ Run `launchctl bootout "gui/$(id -u)/local.kallsup.bridge"`. Remove `~/Library/L
 ## Audio
 
 OpenAI Sound provided the two source WAV files. `prepare.py` processes them into three loops under `loops/`. Playback uses the included files and requires no streaming account or internet access.
+
+
+## License
+
+The source code and documentation are available under the [MIT License](LICENSE).
+The WAV recordings, processed loops and logo are separate assets outside this license.

@@ -1,0 +1,39 @@
+name: Tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.15'
+      - name: Install pinned dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python -m pip check
+      - name: Check shell scripts and Bluetooth permissions file
+        run: |
+          for script in *.sh; do bash -n "$script" || exit 1; done
+          plutil -lint reconnect.plist
+      - name: Build native audio and Bluetooth helpers
+        run: |
+          ./build-audio.sh
+          clang -fobjc-arc -framework Foundation -framework IOBluetooth \
+            -Wl,-sectcreate,__TEXT,__info_plist,reconnect.plist reconnect.m -o reconnect
+          clang -fsyntax-only -DPROJECT='"."' $(python3-config --includes) launcher.c
+      - name: Run unit tests without hardware
+        env:
+          KALLSUP_HARDWARE_TEST: '0'
+        run: .venv/bin/python -m unittest -v
