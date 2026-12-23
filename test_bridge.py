@@ -22,7 +22,7 @@ class BridgeTests(unittest.TestCase):
         configs = {a.args[0]: json.loads(a.args[1]) for a in c.client.publish.call_args_list
                    if a.args[0].endswith('/config')}
         status = configs['homeassistant/sensor/kallsup_speaker/playback_status/config']
-        self.assertEqual(len(configs), 8)
+        self.assertEqual(len(configs), 11)
         self.assertEqual(status['options'], list(s.PLAYBACK_STATES))
         self.assertEqual(status['availability_topic'], s.STATUS)
         self.assertEqual(status['unique_id'], 'kallsup_speaker_playback_status')
@@ -134,3 +134,40 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(old.read_text(),'previous')
             self.assertEqual(load.call_count,2)
             unload.assert_called_once()
+
+
+class RadioTests(unittest.TestCase):
+    def report(self, handle=1, retry=1, total=10, signal=-70):
+        message = (f'A2DP LinkQualityReport: Handle = {handle} ReTx = 10.0% ({retry} / {total}), '
+                   f'NAK = 0, RSSI =  {signal}, Noise = 0, TxFlush pkts =  2, Tx2Flush pkts = 0')
+        return json.dumps(dict(category='Server.Audio', eventMessage=message))
+
+    def test_weighted_retries_and_multiple_links(self):
+        radio = s.RadioWindow()
+        radio.add(self.report(), 0)
+        radio.add(self.report(), 1)
+        radio.add(self.report(retry=10, total=20, signal=-76), 2)
+        self.assertEqual(radio.values(), (-72, 30, 6))
+        radio.add(self.report(handle=2), 3)
+        self.assertIsNone(radio.values())
+        radio.add(self.report(), 14)
+        self.assertIsNone(radio.values())
+
+    def test_no_bad_reports(self):
+        radio = s.RadioWindow()
+        for line in ['bad', '{}', self.report(total=0), self.report(retry=11), self.report(signal=127)]:
+            radio.add(line, 1)
+        self.assertFalse(radio.samples)
+
+    @patch('service.time.monotonic',return_value=25)
+    def test_only_live_measurements(self, clock):
+        c = s.Controller(Mock())
+        values = (-80, 60, 2)
+        c.publish_radio(25, values)
+        c.playing_since = 1
+        c.publish_radio(21, values)
+        c.publish_radio(25, None)
+        c.client.publish.assert_not_called()
+        c.publish_radio(25, values)
+        c.client.publish.assert_any_call(s.BASE+'/a2dp_retx/state','60',0,False)
+        self.assertEqual(c.client.publish.call_count,3)

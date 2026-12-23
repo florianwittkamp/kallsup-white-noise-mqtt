@@ -25,7 +25,7 @@ def output(remote, callback):
             continue
         try:
             stream = sd.OutputStream(device=device['index'], channels=2,
-                                     samplerate=48000, blocksize=2048,
+                                     samplerate=48000, blocksize=4096, latency="high",
                                      dtype='float32', callback=callback)
         except sd.PortAudioError:
             continue
@@ -91,7 +91,7 @@ def play(name, volume, fade_seconds=0):
                 command = read_volume(0)
                 if command is None:
                     requested = (requested[0]+1, 0)
-                    time.sleep(.12)
+                    time.sleep(.22)
                     return
                 count, value = command
                 requested = (requested[0] + count, value)

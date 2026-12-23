@@ -48,6 +48,44 @@ def is_button(line, address):
                 f'Received AVRCP {cmd} command from device {address}'
                 for cmd in ('Play','Pause','PlayPause')})
 
+# macOS reports A2DP transport counters per connection, not per app.
+RADIO_FIELDS = (
+    ('a2dp_rssi', 'Mac A2DP signal strength', 'dBm'),
+    ('a2dp_retx', 'Mac A2DP retransmissions', '%'),
+    ('a2dp_flush', 'Mac A2DP TxFlush packets', 'packets'),
+)
+LINK = re.compile(
+    r'A2DP LinkQualityReport: Handle =\s*(\d+) ReTx =\s*[\d.]+%\s*'
+    r'\(\s*(\d+)\s*/\s*(\d+)\).*?RSSI =\s*(-?\d+),.*?'
+    r'\bTxFlush pkts =\s*(\d+),')
+
+
+class RadioWindow:
+    def __init__(self):
+        self.samples = []
+
+    def add(self, line, now):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(record, dict) or record.get('category') != 'Server.Audio':
+            return
+        match = LINK.match(str(record.get('eventMessage')))
+        if match:
+            handle, retries, total, signal_dbm, flushed = map(int, match.groups())
+            if 0 <= retries <= total and total and -127 <= signal_dbm < 0:
+                self.samples.append((now, handle, retries, total, signal_dbm, flushed))
+        self.samples = [row for row in self.samples if now-row[0] < 10]
+
+    def values(self):
+        if len(self.samples) < 3 or len({row[1] for row in self.samples}) != 1:
+            return None
+        _, _, retries, total, levels, flushed = zip(*self.samples)
+        return (round(sum(levels)/len(levels), 1),
+                round(100*sum(retries)/sum(total), 1), sum(flushed))
+
+
 def listen(events, done, address):
     if not re.fullmatch(r'(?:[A-F0-9]{2}:){5}[A-F0-9]{2}',address):
         print('Invalid speaker address. Button monitoring disabled.')
@@ -55,6 +93,8 @@ def listen(events, done, address):
     predicate = ('process == "bluetoothd" AND category == "Server.Remote" AND '
                  'eventMessage BEGINSWITH "Received AVRCP " AND '
                  f'eventMessage ENDSWITH "{address}"')
+    predicate = (f'({predicate}) OR (process == "bluetoothd" AND category == "Server.Audio" '
+                 'AND eventMessage BEGINSWITH "A2DP LinkQualityReport:")')
     last = -10
     while not done.is_set():
         # Terminal output keeps log stream line-buffered. Never replay history.
@@ -65,6 +105,8 @@ def listen(events, done, address):
                 os.close(slave)
                 slave = -1
                 try:
+                    radio = RadioWindow()
+                    next_report = time.monotonic()+10
                     pending = b''
                     while not done.is_set() and proc.poll() is None:
                         if not select.select([master],[],[],.5)[0]:
@@ -76,6 +118,15 @@ def listen(events, done, address):
                         pending = lines.pop()
                         for line in lines:
                             now = time.monotonic()
+                            if b'A2DP LinkQualityReport:' in line:
+                                radio.add(line, now)
+                                if now >= next_report:
+                                    next_report = now+10
+                                    try:
+                                        events.put_nowait(('radio', (now, radio.values())))
+                                    except queue.Full:
+                                        pass
+                                continue
                             if is_button(line,address) and now-last > .45:
                                 last = now
                                 events.put(('button',now),timeout=.5)
@@ -310,6 +361,7 @@ class Controller:
         self.failed = False
         self.reconnecting = False
         self.last_status = None
+        self.playing_since = None
         self.battery = None
         self.rssi = None
         self.state = dict(power='OFF',sound=next(iter(SOUNDS)),volume=START_VOLUME)
@@ -325,6 +377,8 @@ class Controller:
 
     def publish_status(self, force=False):
         status = self.playback_status()
+        if status != self.last_status:
+            self.playing_since = time.monotonic() if status == 'playing' else None
         if force or status != self.last_status:
             self.client.publish(BASE+'/playback_status/state', status, 1, True)
             self.last_status = status
@@ -347,6 +401,13 @@ class Controller:
             self.interrupted()
         self.publish_status()
         self.client.publish(BASE+'/bluetooth/state','ON' if connected else 'OFF',1,True)
+
+    def publish_radio(self, timestamp, values):
+        if (self.playing_since is None or timestamp-self.playing_since < 10
+                or time.monotonic()-timestamp > 3 or not values):
+            return
+        for (key, _, _), value in zip(RADIO_FIELDS, values):
+            self.client.publish(f'{BASE}/{key}/state', str(value), 0, False)
 
     def publish_battery(self):
         if self.connected and self.battery is not None:
@@ -399,6 +460,16 @@ class Controller:
         self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/rssi/config',
                             json.dumps(signal_sensor),1,True)
         self.publish_rssi()
+        for key, name, unit in RADIO_FIELDS:
+            radio = dict(name=name, unique_id=f'{DISCOVERY_ID}_{key}', device=cfg['device'],
+                         entity_category='diagnostic', state_class='measurement',
+                         unit_of_measurement=unit, state_topic=f'{BASE}/{key}/state',
+                         expire_after=25, availability_mode='all',
+                         availability=[dict(topic=STATUS), dict(topic=BASE+'/playback_status/state',
+                             payload_available='playing', payload_not_available='offline',
+                             value_template="{{ 'playing' if value == 'playing' else 'offline' }}")])
+            self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/{key}/config',
+                                json.dumps(radio), 1, True)
         button = dict(name='Reconnect', unique_id=f'{DISCOVERY_ID}_reconnect',
                       device=cfg['device'], icon='mdi:bluetooth-connect',
                       availability_topic=STATUS, command_topic=BASE+'/reconnect/set',
@@ -619,6 +690,8 @@ def run():
                     player.battery, player.rssi = value
                     player.publish_rssi()
                     player.publish_battery()
+            elif key=='radio':
+                player.publish_radio(*value)
             elif key=='button':
                 if time.monotonic()-value < 3:
                     player.update_connection(bool(audio.connected()))

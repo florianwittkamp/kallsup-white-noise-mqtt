@@ -18,7 +18,7 @@ class Tests(unittest.TestCase):
 
     def test_discovery(self):
         self.c.discover()
-        self.assertEqual(self.c.client.publish.call_count,16)
+        self.assertEqual(self.c.client.publish.call_count,19)
         self.assertEqual(self.c.state['power'],'OFF')
 
     @patch('service.subprocess.run')

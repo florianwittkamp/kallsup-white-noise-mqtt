@@ -69,6 +69,18 @@ Settings are stored in `~/.config/kallsup-bridge/config.json` with file mode 600
 - **Battery level and Bluetooth signal strength** are sampled once per minute. Missing readings become unavailable. The optional macOS property `batteryPercentSingle` may change between releases. RSSI is measured in dBm.
 - **Automatic recovery** applies only after a Bluetooth interruption during playback. Retry delays are 5, 15, 30 and 60 seconds, then 300 seconds. Playback fades in over five seconds if the output returns within 15 minutes. The switch stays on during recovery so you can cancel with an off command. Restarting the service clears pending recovery.
 
+### Bluetooth audio diagnostics
+
+While playing, the bridge reads fresh macOS Bluetooth A2DP link reports from the same local log stream used for button events. Three **Mac A2DP** diagnostic sensors summarize the last ten seconds about every ten seconds:
+
+- **Signal strength** is the average reported RSSI in dBm. The existing Bluetooth signal sensor remains a separate device reading, which can be cached.
+- **Retransmissions** is the percentage of transmission attempts that were retries, weighted by packet counts. This is not the fraction of audio lost.
+- **TxFlush packets** counts reported TxFlush packets in that window. Zero does not rule out audible gaps.
+
+These are Mac stream measurements. macOS can redact device identity, so the bridge cannot independently prove which speaker generated a report. Use with one active Bluetooth audio output. Windows with multiple reported handles or fewer than three valid samples are skipped. Values are not retained, expire after 25 seconds without updates and require active playback. Changes to Apple's log format or permissions may prevent sampling without interrupting playback.
+
+The player requests high output latency and 4096-frame blocks (about 85 ms at 48 kHz) to tolerate local scheduling delays. This can delay control changes and cannot improve radio reception.
+
 ## MQTT security and permissions
 
 The bridge initiates an outbound connection. It needs no port forwarding. Use TLS with a trusted certificate matching the broker hostname or IP. Plain MQTT exposes credentials and commands to anyone able to observe the connection.
