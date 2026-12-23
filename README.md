@@ -24,6 +24,10 @@ The bridge targets one paired speaker per macOS user. It was tested on Apple Sil
 
 Keep the checkout in a permanent location. The native launcher embeds its path.
 
+Follow the steps below, or ask your AI coding assistant to set up and install the bridge for you. Enter your MQTT password directly in the terminal when prompted.
+
+> Read [AGENTS.md](AGENTS.md) and this README, check the prerequisites on my Mac, then help me configure and install the bridge. Verify that Home Assistant detects the speaker without starting playback.
+
 1. Find the speaker's exact name and Bluetooth address with `system_profiler SPBluetoothDataType`. Keep the output private because it can identify other devices.
 2. Run the following commands from the repository root.
 
@@ -54,21 +58,6 @@ Keep the checkout in a permanent location. The native launcher embeds its path.
 
 Settings are stored in `~/.config/kallsup-bridge/config.json` with file mode 600. The password is stored in plain text. Keep this file out of Git and support requests. To change settings, repeat setup and installation. Reinstallation interrupts playback.
 
-### Migrating an existing installation
-
-Stop the previous instance before starting this one. Two clients with the same MQTT client ID will disconnect each other. Changing the device ID can create new entities and leave retained discovery messages behind.
-
-Before installation, you can add these optional keys to the local JSON file. Setup preserves them when the device ID stays the same.
-
-| Key | Purpose |
-| --- | --- |
-| `topic_base` | Override the default `kallsup/<id>` topic prefix |
-| `discovery_id` | Override `kallsup_<id>` in discovery paths, device identifiers and entity unique IDs |
-| `client_id` | Override the MQTT client ID `kallsup-<id>` |
-| `sound_labels` | Three unique strings for white, pink and brown noise, in that order. Each must fit in 64 UTF-8 bytes. |
-
-The default selection values are `White noise`, `Pink noise` and `Brown noise`. When upgrading from a translated installation, set `sound_labels` to your exact previous options and ensure `button_sound` matches one of them. These strings are MQTT payloads that existing automations may depend on.
-
 ## Controls and recovery
 
 - **Playback, noise and volume** control the local player. The player acknowledges the software level applied in its audio callback. Missing acknowledgements stop playback after two seconds. A percentage does not measure sound pressure.
@@ -81,7 +70,7 @@ The default selection values are `White noise`, `Pink noise` and `Brown noise`. 
 
 The bridge initiates an outbound connection. It needs no port forwarding. Use TLS with a trusted certificate matching the broker hostname or IP. Plain MQTT exposes credentials and commands to anyone able to observe the connection.
 
-Replace `<id>` with your device ID and adjust the paths for any migration overrides. Only trusted controllers should publish commands.
+Replace `<id>` with your device ID. Only trusted controllers should publish commands.
 
 | Bridge permission | Topics |
 | --- | --- |
@@ -121,8 +110,7 @@ Run `launchctl bootout "gui/$(id -u)/local.kallsup.bridge"`. Remove `~/Library/L
 
 ## Audio
 
-OpenAI Sound provided the two source WAV files. `prepare.py` processes them into three loops under `loops/`. Playback uses the included files and requires no streaming account or internet access.
-
+The two source recordings, `white.wav` and `brown.wav`, were generated with OpenAI Sound from text prompts for steady noise. No reference recordings were supplied. [prepare.py](prepare.py) shapes the white recording into the white and pink loops and processes the brown recording into the brown loop. Playback uses the three files in `loops/` and requires no streaming account or internet access.
 
 ## License
 
