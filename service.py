@@ -1,0 +1,549 @@
+import ipaddress
+import ctypes
+import struct
+import logging
+from logging.handlers import RotatingFileHandler
+import re
+import pty
+import time
+import getpass
+import json
+import os
+from pathlib import Path
+import queue
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import paho.mqtt.client as mqtt
+
+CONFIG = Path.home()/'.config/kallsup-bridge/config.json'
+DEVICE = 'speaker'
+SPEAKER = 'KALLSUP'
+BASE = 'kallsup/' + DEVICE
+BUTTON_VOLUME = '20'
+BUTTON_SOUND = 'Rosa Rauschen'
+START_VOLUME = '15'
+STATUS = BASE+'/availability'
+SOUNDS = {'Weißes Rauschen':'white','Rosa Rauschen':'pink','Braunes Rauschen':'brown'}
+FIELDS = {
+    'power': ('switch','Wiedergabe', {}),
+    'sound': ('select','Rauschen', {'options':list(SOUNDS)}),
+    'volume': ('number','Lautstärke',dict(min=0,max=100,step=1,mode='slider',unit_of_measurement='%'))
+}
+
+def is_button(line, address):
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    return (isinstance(record, dict) and record.get('category') == 'Server.Remote'
+            and record.get('eventMessage') in {
+                f'Received AVRCP {cmd} command from device {address}'
+                for cmd in ('Play','Pause','PlayPause')})
+
+def listen(events, done, address):
+    if not re.fullmatch(r'(?:[A-F0-9]{2}:){5}[A-F0-9]{2}',address):
+        print('Keine gültige KALLSUP-Adresse, Taste inaktiv')
+        return
+    predicate = ('process == "bluetoothd" AND category == "Server.Remote" AND '
+                 'eventMessage BEGINSWITH "Received AVRCP " AND '
+                 f'eventMessage ENDSWITH "{address}"')
+    last = -10
+    while not done.is_set():
+        # Terminal output keeps log stream line-buffered. Never replay history.
+        master, slave = pty.openpty()
+        try:
+            with subprocess.Popen(['/usr/bin/log','stream','--style','ndjson',
+                                   '--predicate',predicate], stdout=slave) as proc:
+                os.close(slave)
+                slave = -1
+                try:
+                    pending = b''
+                    while not done.is_set() and proc.poll() is None:
+                        if not select.select([master],[],[],.5)[0]:
+                            continue
+                        chunk = os.read(master,65536)
+                        if not chunk:
+                            break
+                        lines = (pending+chunk).split(b'\n')
+                        pending = lines.pop()
+                        for line in lines:
+                            now = time.monotonic()
+                            if is_button(line,address) and now-last > .45:
+                                last = now
+                                events.put(('button',now),timeout=.5)
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+        except (OSError, queue.Full) as exc:
+            print('KALLSUP-Tastenmonitor:',exc)
+        finally:
+            os.close(master)
+            if slave >= 0:
+                os.close(slave)
+        if not done.is_set():
+            print('KALLSUP-Tastenmonitor wird neu gestartet')
+            done.wait(5)
+
+def validate(cfg):
+    host = cfg['host']
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.rstrip('.').split('.')
+        if (len(host) > 253 or re.fullmatch(r'[0-9.]+', host) or
+                not all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', label)
+                        for label in labels)):
+            raise ValueError('IP-Adresse oder DNS-Name ohne Protokoll und Port erwartet')
+    if not 1 <= cfg['port'] <= 65535 or type(cfg['tls']) is not bool:
+        raise ValueError('Ungültiger Port oder TLS-Modus')
+    if not cfg['user'] or not cfg['password'] or not cfg['speaker']:
+        raise ValueError('Benutzer, Passwort und Lautsprechername sind erforderlich')
+    if not re.fullmatch(r'(?:[A-F0-9]{2}:){5}[A-F0-9]{2}',cfg['address']):
+        raise ValueError('Bluetooth-Adresse mit sechs Hexadezimalpaaren erwartet')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,39}',cfg['device']):
+        raise ValueError('Geräte-ID mit 1–40 Kleinbuchstaben, Zahlen, - oder _ erwartet')
+    if cfg['button_sound'] not in SOUNDS or not all(
+            0 <= cfg[key] <= 100 for key in ('button_volume','start_volume')):
+        raise ValueError('Ungültige Rauschart oder Lautstärke')
+    return cfg
+
+def configure(cfg):
+    global DEVICE, SPEAKER, BASE, STATUS, BUTTON_SOUND, BUTTON_VOLUME, START_VOLUME
+    validate(cfg)
+    DEVICE, SPEAKER = cfg['device'], cfg['speaker']
+    BASE = 'kallsup/' + DEVICE
+    STATUS = BASE + '/availability'
+    BUTTON_SOUND = cfg['button_sound']
+    BUTTON_VOLUME = str(cfg['button_volume'])
+    START_VOLUME = str(cfg['start_volume'])
+    os.environ['KALLSUP_ADDRESS'] = cfg['address']
+    os.environ['KALLSUP_NAME'] = SPEAKER
+
+def setup():
+    def ask(prompt, default=''):
+        suffix = f' [{default}]' if default else ''
+        return input(prompt+suffix+': ').strip() or default
+
+    if CONFIG.exists() and ask('Bestehende Konfiguration ersetzen? (ja/nein)','nein') != 'ja':
+        return
+    try:
+        host = ask('MQTT-Broker (IP-Adresse oder Hostname)')
+        mode = ask('TLS verwenden? (ja/nein)','ja').lower()
+        if mode not in ('ja','nein'):
+            raise ValueError('Bitte ja oder nein eingeben')
+        tls = mode == 'ja'
+        if not tls:
+            print('Achtung: Benutzername, Passwort und Befehle werden unverschlüsselt übertragen.')
+        port = int(ask('MQTT-Port','8883' if tls else '1883'))
+        user = ask('MQTT-Benutzer')
+        password = getpass.getpass('MQTT-Passwort: ')
+        speaker = ask('Bluetooth-Name wie in macOS','KALLSUP')
+        address = ask('Bluetooth-Adresse (AA:BB:CC:DD:EE:FF)').upper().replace('-',':')
+        device = ask('Stabile MQTT-Geräte-ID','speaker')
+        start_volume = int(ask('Startlautstärke in Prozent','15'))
+        options = list(SOUNDS)
+        choice = ask('Taste: 1 Weiß, 2 Rosa, 3 Braun','2')
+        if choice not in ('1','2','3'):
+            raise ValueError('Rauschart 1, 2 oder 3 erwartet')
+        button_volume = int(ask('Tastenlautstärke in Prozent','20'))
+        config = validate(dict(host=host,port=port,tls=tls,user=user,password=password,
+                               speaker=speaker,address=address,device=device,
+                               start_volume=start_volume,button_sound=options[int(choice)-1],
+                               button_volume=button_volume))
+    except ValueError as exc:
+        sys.exit(f'Keine Änderung: {exc}')
+    CONFIG.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile('w',dir=CONFIG.parent,delete=False) as f:
+        json.dump(config,f)
+    os.replace(f.name,CONFIG)
+    print('Konfiguration gespeichert. Zum Aktivieren ./install.sh ausführen.')
+
+def reconnect(address, audio, done):
+    try:
+        if audio.connected():
+            print('KALLSUP: bereits verbunden')
+            return
+        subprocess.run(['./reconnect', address], check=True, timeout=15)
+        for _ in range(10):
+            if done.wait(1):
+                return
+            if audio.connected():
+                print('KALLSUP: Audioausgang wieder verbunden')
+                return
+        print('KALLSUP: Bluetooth-Audioausgang weiterhin nicht verfügbar')
+    except (OSError, subprocess.SubprocessError) as exc:
+        print('KALLSUP: Verbindungsversuch fehlgeschlagen:', type(exc).__name__)
+
+def log_handler(path, limit=1024*1024):
+    handler = RotatingFileHandler(path, maxBytes=limit, backupCount=5, encoding='utf-8')
+    handler.setFormatter(logging.Formatter('%(asctime)s %(message)s'))
+    return handler
+
+def start_logging():
+    # Capture both service streams and inherited errors from child processes.
+    handler = log_handler(Path.home()/'Library/Logs/kallsup-bridge.log')
+    logger = logging.Logger('kallsup')
+    logger.addHandler(handler)
+    logging.raiseExceptions = False
+    reader, writer = os.pipe()
+    def drain():
+        with os.fdopen(reader, encoding='utf-8', errors='replace') as source:
+            for line in iter(lambda: source.readline(16384), ''):
+                logger.info('%s', line.rstrip())
+    threading.Thread(target=drain, daemon=True).start()
+    os.dup2(writer, 1)
+    os.dup2(writer, 2)
+    os.close(writer)
+    print('KALLSUP-Dienst gestartet',flush=True)
+
+def read_rssi(address):
+    try:
+        value = int(subprocess.check_output(['./reconnect', address, '--rssi'], timeout=5))
+        return value if -127 <= value < 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+def read_battery(address):
+    try:
+        level = int(subprocess.check_output(['./reconnect', address, '--battery'], timeout=5))
+        return level if 1 <= level <= 100 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+class OnlinePublisher:
+    """Never queue stale retained states during a broker outage."""
+    def __init__(self, client):
+        self.client = client
+
+    def publish(self, *args):
+        if self.client.is_connected():
+            self.client.publish(*args)
+
+class Controller:
+    def __init__(self, client):
+        self.client = client
+        self.proc = None
+        self.pending = None
+        self.volume_wait = None
+        self.volume_seq = 0
+        self.exit_seen = None
+        self.connected = False
+        self.battery = None
+        self.rssi = None
+        self.state = dict(power='OFF',sound=next(iter(SOUNDS)),volume=START_VOLUME)
+
+    def publish(self):
+        for key,value in self.state.items():
+            if key == 'volume' and self.volume_wait:
+                continue
+            self.client.publish(f'{BASE}/{key}/state',value,1,True)
+
+    def update_connection(self, connected, force=False):
+        if not force and connected == self.connected:
+            return
+        if not connected:
+            self.battery = None
+            self.rssi = None
+        self.connected = connected
+        if not connected and self.proc:
+            self.interrupted()
+        self.client.publish(BASE+'/bluetooth/state','ON' if connected else 'OFF',1,True)
+
+    def publish_battery(self):
+        if self.connected and self.battery is not None:
+            self.client.publish(BASE+'/battery/state',str(self.battery),1,True)
+        available = self.connected and self.battery is not None
+        self.client.publish(BASE+'/battery/availability','online' if available else 'offline',1,True)
+
+    def publish_rssi(self):
+        valid = self.connected and self.rssi is not None
+        if valid:
+            self.client.publish(BASE+'/rssi/state',str(self.rssi),1,True)
+        self.client.publish(BASE+'/rssi/availability','online' if valid else 'offline',1,True)
+
+    def discover(self):
+        for key,(domain,name,extra) in FIELDS.items():
+            cfg = dict(name=name,unique_id=f'kallsup_{DEVICE}_'+key,
+                       device=dict(identifiers=['kallsup_'+DEVICE],name=SPEAKER),
+                       availability_topic=STATUS,command_topic=f'{BASE}/{key}/set',
+                       state_topic=f'{BASE}/{key}/state',**extra)
+            self.client.publish(f'homeassistant/{domain}/kallsup_{DEVICE}/{key}/config',json.dumps(cfg),1,True)
+        sensor = dict(name='Bluetooth',unique_id=f'kallsup_{DEVICE}_bluetooth',
+                      device=cfg['device'],device_class='connectivity',
+                      availability_topic=STATUS,state_topic=BASE+'/bluetooth/state')
+        self.client.publish(f'homeassistant/binary_sensor/kallsup_{DEVICE}/bluetooth/config',
+                            json.dumps(sensor),1,True)
+        battery = dict(name='Akkustand', unique_id=f'kallsup_{DEVICE}_battery',
+                       device=cfg['device'], device_class='battery', state_class='measurement',
+                       unit_of_measurement='%', state_topic=BASE+'/battery/state',
+                       availability_mode='all', availability=[dict(topic=STATUS),
+                           dict(topic=BASE+'/battery/availability')])
+        self.client.publish(f'homeassistant/sensor/kallsup_{DEVICE}/battery/config',
+                            json.dumps(battery),1,True)
+        self.publish_battery()
+        signal_sensor = dict(name='Bluetooth-Signalstärke', unique_id=f'kallsup_{DEVICE}_rssi',
+                             device=cfg['device'], device_class='signal_strength',
+                             entity_category='diagnostic', state_class='measurement',
+                             unit_of_measurement='dBm', state_topic=BASE+'/rssi/state',
+                             availability_mode='all', availability=[dict(topic=STATUS),
+                                 dict(topic=BASE+'/rssi/availability')])
+        self.client.publish(f'homeassistant/sensor/kallsup_{DEVICE}/rssi/config',
+                            json.dumps(signal_sensor),1,True)
+        self.publish_rssi()
+        button = dict(name='Neu verbinden', unique_id=f'kallsup_{DEVICE}_reconnect',
+                      device=cfg['device'], icon='mdi:bluetooth-connect',
+                      availability_topic=STATUS, command_topic=BASE+'/reconnect/set',
+                      payload_press='PRESS', retain=False)
+        self.client.publish(f'homeassistant/button/kallsup_{DEVICE}/reconnect/config',
+                            json.dumps(button),1,True)
+        self.update_connection(self.connected, force=True)
+        self.publish()
+        self.client.publish(STATUS,'online',1,True)
+
+    def interrupted(self):
+        now = time.monotonic()
+        self.stop()
+        self.pending = (now + 900, time.time() + 900)
+        self.next_retry = now + 5
+        self.retry_delays = iter((15, 30, 60))
+        self.next_start = now
+        # Keep the switch cancellable on both dashboards during recovery.
+        self.state['power'] = 'ON'
+        self.publish()
+        print('Bluetooth unterbrochen, Wiederaufnahme höchstens 15 Minuten')
+
+    def recover(self, worker_idle):
+        if not self.pending:
+            return False
+        now = time.monotonic()
+        if now >= self.pending[0] or time.time() >= self.pending[1]:
+            self.stop()
+            self.publish()
+            print('Wiederaufnahme abgelaufen')
+        elif self.connected and now >= self.next_start:
+            deadline = self.pending
+            self.start(fade=True)
+            if not self.proc:
+                self.pending = deadline
+                self.state['power'] = 'ON'
+                self.next_start = now + 5
+            else:
+                print('KALLSUP: Wiedergabe wieder aufgenommen')
+            self.publish()
+        elif not self.connected and worker_idle and now >= self.next_retry:
+            self.next_retry = now + next(self.retry_delays, 300)
+            return True
+        return False
+
+    def check_volume(self):
+        if not self.proc or not self.volume_wait:
+            return
+        if select.select([self.proc.stdout],[],[],0)[0]:
+            data = os.read(self.proc.stdout.fileno(),9*256)
+            if data.endswith(struct.pack('!QB', self.volume_seq, int(self.state['volume']))):
+                self.volume_wait = None
+                self.publish()
+                return
+        if time.monotonic() >= self.volume_wait:
+            print('Keine Lautstärkebestätigung, Wiedergabe gestoppt')
+            self.stop()
+            self.publish()
+
+    def check_process(self, audio):
+        if self.proc and self.proc.poll() is not None:
+            # CoreAudio can remove the output just after the player exits.
+            if not audio.connected():
+                self.update_connection(False)
+            elif self.exit_seen is None:
+                self.exit_seen = time.monotonic()
+            elif time.monotonic() - self.exit_seen >= 4:
+                self.stop()
+                self.publish()
+
+    def stop(self):
+        self.pending = None
+        self.volume_wait = None
+        self.volume_seq = 0
+        self.exit_seen = None
+        if self.proc:
+            try:
+                self.proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                self.proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            self.proc.stdout.close()
+            self.proc = None
+        self.state['power']='OFF'
+
+    def start(self, fade=False):
+        self.stop()
+        p = self.proc = subprocess.Popen([sys.executable,'player.py',SOUNDS[self.state['sound']],
+                                          self.state['volume'], '5' if fade else '0'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0)
+        if select.select([p.stdout],[],[],5)[0] and p.stdout.read(9)==struct.pack('!QB',0,int(self.state['volume'])):
+            self.state['power']='ON'
+        else:
+            self.stop()
+
+    def button(self):
+        if self.proc or self.pending:
+            self.stop()
+        elif self.connected:
+            self.state.update(sound=BUTTON_SOUND, volume=BUTTON_VOLUME)
+            self.start()
+        self.publish()
+        print('KALLSUP-Taste:', self.state['power'])
+
+    def command(self,key,value):
+        if key=='power' and value=='OFF':
+            self.stop()
+        elif key=='power' and value=='ON' and self.connected and not self.proc and not self.pending:
+            self.start()
+        elif key=='sound' and value in SOUNDS and value!=self.state[key]:
+            self.state[key]=value
+            if self.proc:
+                self.start()
+        elif key=='volume':
+            try:
+                level=float(value)
+            except ValueError:
+                return
+            if not (0<=level<=100 and level.is_integer()):
+                return
+            self.state[key]=str(int(level))
+            if self.proc:
+                try:
+                    self.volume_seq += 1
+                    self.proc.stdin.write(bytes([int(level)]))
+                    self.volume_wait = time.monotonic() + 2
+                except BrokenPipeError:
+                    self.volume_wait = time.monotonic() + 2
+        self.publish()
+
+def run():
+    done = threading.Event()
+    for sig in (signal.SIGTERM,signal.SIGINT):
+        signal.signal(sig,lambda *_:done.set())
+    while not CONFIG.exists():
+        if done.wait(5):
+            return
+    config=json.loads(CONFIG.read_text())
+    configure(config)
+    c=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id='kallsup-'+DEVICE)
+    c.username_pw_set(config['user'],config['password'])
+    c.will_set(STATUS,'offline',1,True)
+    c.max_queued_messages_set(50)
+    events=queue.Queue(100)
+    player=Controller(OnlinePublisher(c))
+
+    def connect(client,userdata,flags,reason,properties):
+        if reason.is_failure:
+            print('MQTT:',reason,flush=True)
+            return
+        client.subscribe([(BASE+'/+/set',0),('homeassistant/status',0)])
+        events.put(('discover',None))
+
+    def message(client,userdata,msg):
+        if msg.retain or len(msg.payload)>64 or events.full():
+            return
+        if msg.topic=='homeassistant/status':
+            if msg.payload==b'online':
+                events.put(('discover',None))
+        elif msg.topic == BASE+'/reconnect/set' and msg.payload == b'PRESS':
+            events.put(('reconnect',time.monotonic()))
+        elif msg.topic.split('/')[-2] in FIELDS:
+            events.put((msg.topic.split('/')[-2],msg.payload.decode(errors='replace')))
+
+    def failed(*_):
+        import sys
+        print("MQTT-Verbindung fehlgeschlagen:", sys.exc_info()[1], flush=True)
+    c.on_connect_fail=failed
+    c.on_connect=connect
+    c.on_message=message
+    c.on_disconnect=lambda *_: print('MQTT getrennt, lokale Wiedergabe bleibt aktiv')
+    if config['tls']:
+        c.tls_set()
+    c.connect_async(config['host'],config['port'],20)
+    audio = ctypes.CDLL('./audio.dylib')
+    worker = None
+    next_check = 0
+    next_sample = 0
+    sample_task = None
+    address = config['address']
+    monitor = threading.Thread(target=listen,args=(events,done,address),daemon=True)
+    monitor.start()
+    c.loop_start()
+    try:
+        while not done.is_set():
+            if time.monotonic() >= next_check:
+                player.update_connection(bool(audio.connected()))
+                next_check = time.monotonic()+2
+                if not player.connected:
+                    if next_sample:
+                        player.publish_battery()
+                        player.publish_rssi()
+                    next_sample = 0
+                elif time.monotonic() >= next_sample:
+                    if not sample_task or not sample_task.is_alive():
+                        next_sample = time.monotonic()+60
+                        sample_task = threading.Thread(target=lambda: events.put(
+                            ('sample',(read_battery(address), read_rssi(address)))),daemon=True)
+                        sample_task.start()
+            player.check_process(audio)
+            player.check_volume()
+            if player.recover(not worker or not worker.is_alive()):
+                worker = threading.Thread(target=reconnect, args=(address,audio,done),daemon=True)
+                worker.start()
+            try:
+                key,value=events.get(timeout=.02 if player.volume_wait else .25)
+            except queue.Empty:
+                continue
+            if key=='sample':
+                if player.connected:
+                    player.battery, player.rssi = value
+                    player.publish_rssi()
+                    player.publish_battery()
+            elif key=='button':
+                if time.monotonic()-value < 3:
+                    player.update_connection(bool(audio.connected()))
+                    player.button()
+            elif key=='reconnect':
+                if time.monotonic()-value < 5 and not (worker and worker.is_alive()):
+                    worker = threading.Thread(target=reconnect, args=(address,audio,done),daemon=True)
+                    worker.start()
+            elif key=='discover':
+                player.discover()
+            else:
+                player.command(key,value)
+    finally:
+        done.set()
+        player.stop()
+        monitor.join(timeout=3)
+        if c.is_connected():
+            player.publish()
+            c.publish(STATUS,'offline',1,True).wait_for_publish(2)
+        c.disconnect()
+        c.loop_stop()
+
+if __name__=='__main__':
+    if sys.argv[1:]==['setup']:
+        setup()
+    else:
+        start_logging()
+        try:
+            run()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            time.sleep(.2)
+            sys.exit(1)

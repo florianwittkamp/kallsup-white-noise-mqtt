@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.kallsup.bridge.reconnect</string>
+<key>CFBundleName</key><string>KALLSUP</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Auf Knopfdruck den gekoppelten KALLSUP verbinden.</string>
+</dict></plist>

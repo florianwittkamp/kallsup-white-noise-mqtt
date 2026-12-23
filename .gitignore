@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.dat
+.env*
+.DS_Store
+
+audio.dylib*
+/reconnect
+/config.json
+/mqtt.json
+/speaker-address
+*.key
+*.pem
+*.p12
+*.log*
+*.app/
