@@ -36,7 +36,9 @@ SOUNDS = {'White noise':'white','Pink noise':'pink','Brown noise':'brown',
 FIELDS = {
     'power': ('switch','Playback', {}),
     'sound': ('select','Noise', {}),
-    'volume': ('number','Volume',dict(min=0,max=100,step=1,mode='slider',unit_of_measurement='%'))
+    'volume': ('number','Volume',dict(min=0,max=100,step=1,mode='slider',unit_of_measurement='%')),
+    'max_volume': ('number','Maximum volume',dict(min=1,max=100,step=1,mode='box',
+                        entity_category='config',unit_of_measurement='%'))
 }
 
 def is_button(line, address):
@@ -51,7 +53,7 @@ def is_button(line, address):
 
 # macOS reports A2DP transport counters per connection, not per app.
 RADIO_FIELDS = (
-    ('a2dp_rssi', 'Mac A2DP signal strength', 'dBm'),
+    ('rssi', 'Bluetooth signal strength', 'dBm'),
     ('a2dp_retx', 'Mac A2DP retransmissions', '%'),
     ('a2dp_flush', 'Mac A2DP TxFlush packets', 'packets'),
 )
@@ -202,7 +204,7 @@ def configure(cfg):
     STATUS = BASE + '/availability'
     BUTTON_SOUND = cfg['button_sound']
     MAX_VOLUME = cfg.get('max_volume', 100)
-    BUTTON_VOLUME = str(min(MAX_VOLUME, cfg['button_volume']))
+    BUTTON_VOLUME = str(cfg['button_volume'])
     START_VOLUME = str(min(MAX_VOLUME, cfg['start_volume']))
     os.environ['KALLSUP_ADDRESS'] = cfg['address']
     os.environ['KALLSUP_NAME'] = SPEAKER
@@ -287,10 +289,19 @@ def setup():
                 config['button_sound'] = list(sound_map(config))[int(choice)-1]
             validate(config)
     CONFIG.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-    with tempfile.NamedTemporaryFile('w',dir=CONFIG.parent,delete=False) as f:
-        json.dump(config,f)
-    os.replace(f.name,CONFIG)
+    save_settings(config)
     print('Settings saved. Run ./install.sh to activate them.')
+
+
+def save_settings(config):
+    with tempfile.NamedTemporaryFile('w', dir=CONFIG.parent, delete=False) as f:
+        try:
+            json.dump(validate(config), f)
+            f.close()
+            os.replace(f.name, CONFIG)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
 
 def reconnect(address, audio, done):
     try:
@@ -330,13 +341,6 @@ def start_logging():
     os.close(writer)
     print('KALLSUP service started',flush=True)
 
-def read_rssi(address):
-    try:
-        value = int(subprocess.check_output(['./reconnect', address, '--rssi'], timeout=5))
-        return value if -127 <= value < 0 else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-
 def read_battery(address):
     try:
         level = int(subprocess.check_output(['./reconnect', address, '--battery'], timeout=5))
@@ -367,7 +371,7 @@ class Controller:
         self.last_status = None
         self.playing_since = None
         self.battery = None
-        self.rssi = None
+        self.limit = MAX_VOLUME
         self.state = dict(power='OFF',sound=next(iter(SOUNDS)),volume=START_VOLUME)
 
     def playback_status(self):
@@ -399,7 +403,6 @@ class Controller:
             return
         if not connected:
             self.battery = None
-            self.rssi = None
         self.connected = connected
         if not connected and self.proc:
             self.interrupted()
@@ -411,7 +414,8 @@ class Controller:
                 or time.monotonic()-timestamp > 3 or not values):
             return
         for (key, _, _), value in zip(RADIO_FIELDS, values):
-            self.client.publish(f'{BASE}/{key}/state', str(value), 0, False)
+            topic = 'a2dp_rssi' if key == 'rssi' else key
+            self.client.publish(f'{BASE}/{topic}/state', str(value), 0, False)
 
     def publish_battery(self):
         if self.connected and self.battery is not None:
@@ -419,23 +423,26 @@ class Controller:
         available = self.connected and self.battery is not None
         self.client.publish(BASE+'/battery/availability','online' if available else 'offline',1,True)
 
-    def publish_rssi(self):
-        valid = self.connected and self.rssi is not None
-        if valid:
-            self.client.publish(BASE+'/rssi/state',str(self.rssi),1,True)
-        self.client.publish(BASE+'/rssi/availability','online' if valid else 'offline',1,True)
+    def discover_control(self, key):
+        domain, name, extra = FIELDS[key]
+        if key == 'volume':
+            extra = dict(extra, max=self.limit)
+        if key == 'sound':
+            extra = {'options':list(SOUNDS)}
+        cfg = dict(name=name,unique_id=f'{DISCOVERY_ID}_'+key,
+                   device=dict(identifiers=[DISCOVERY_ID],name=SPEAKER),
+                   availability_topic=STATUS,command_topic=f'{BASE}/{key}/set',
+                   state_topic=f'{BASE}/{key}/state',**extra)
+        self.client.publish(f'homeassistant/{domain}/{DISCOVERY_ID}/{key}/config',json.dumps(cfg),1,True)
+
+    def publish_limit(self):
+        self.client.publish(BASE+'/max_volume/state', str(self.limit), 1, True)
 
     def discover(self):
-        for key,(domain,name,extra) in FIELDS.items():
-            if key == 'volume':
-                extra = dict(extra, max=MAX_VOLUME)
-            if key == 'sound':
-                extra = {'options':list(SOUNDS)}
-            cfg = dict(name=name,unique_id=f'{DISCOVERY_ID}_'+key,
-                       device=dict(identifiers=[DISCOVERY_ID],name=SPEAKER),
-                       availability_topic=STATUS,command_topic=f'{BASE}/{key}/set',
-                       state_topic=f'{BASE}/{key}/state',**extra)
-            self.client.publish(f'homeassistant/{domain}/{DISCOVERY_ID}/{key}/config',json.dumps(cfg),1,True)
+        for key in FIELDS:
+            self.discover_control(key)
+        self.publish_limit()
+        cfg = dict(device=dict(identifiers=[DISCOVERY_ID], name=SPEAKER))
         playback = dict(name='Playback status', unique_id=f'{DISCOVERY_ID}_playback_status',
                         device=cfg['device'], device_class='enum', options=PLAYBACK_STATES,
                         availability_topic=STATUS, state_topic=BASE+'/playback_status/state')
@@ -455,23 +462,19 @@ class Controller:
         self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/battery/config',
                             json.dumps(battery),1,True)
         self.publish_battery()
-        signal_sensor = dict(name='Bluetooth signal strength', unique_id=f'{DISCOVERY_ID}_rssi',
-                             device=cfg['device'], device_class='signal_strength',
-                             entity_category='diagnostic', state_class='measurement',
-                             unit_of_measurement='dBm', state_topic=BASE+'/rssi/state',
-                             availability_mode='all', availability=[dict(topic=STATUS),
-                                 dict(topic=BASE+'/rssi/availability')])
-        self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/rssi/config',
-                            json.dumps(signal_sensor),1,True)
-        self.publish_rssi()
+        # Retire the duplicate Discovery entry. Keep the original RSSI entity ID.
+        self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/a2dp_rssi/config','',1,True)
         for key, name, unit in RADIO_FIELDS:
             radio = dict(name=name, unique_id=f'{DISCOVERY_ID}_{key}', device=cfg['device'],
                          entity_category='diagnostic', state_class='measurement',
-                         unit_of_measurement=unit, state_topic=f'{BASE}/{key}/state',
+                         unit_of_measurement=unit, enabled_by_default=(key == 'rssi'),
+                         state_topic=f"{BASE}/{'a2dp_rssi' if key == 'rssi' else key}/state",
                          expire_after=25, availability_mode='all',
                          availability=[dict(topic=STATUS), dict(topic=BASE+'/playback_status/state',
                              payload_available='playing', payload_not_available='offline',
                              value_template="{{ 'playing' if value == 'playing' else 'offline' }}")])
+            if key == 'rssi':
+                radio['device_class'] = 'signal_strength'
             self.client.publish(f'homeassistant/sensor/{DISCOVERY_ID}/{key}/config',
                                 json.dumps(radio), 1, True)
         button = dict(name='Reconnect', unique_id=f'{DISCOVERY_ID}_reconnect',
@@ -577,7 +580,7 @@ class Controller:
         if self.proc or self.pending:
             self.stop()
         elif self.connected:
-            self.state.update(sound=BUTTON_SOUND, volume=BUTTON_VOLUME)
+            self.state.update(sound=BUTTON_SOUND, volume=str(min(int(BUTTON_VOLUME), self.limit)))
             self.start()
         self.publish()
         print('KALLSUP button:', self.state['power'])
@@ -591,6 +594,25 @@ class Controller:
             self.state[key]=value
             if self.proc:
                 self.start()
+        elif key == 'max_volume':
+            try:
+                requested = float(value)
+                if not (1 <= requested <= 100 and requested.is_integer()):
+                    return
+                limit = int(requested)
+                if limit != self.limit:
+                    settings = json.loads(CONFIG.read_text())
+                    settings['max_volume'] = limit
+                    save_settings(settings)
+                    self.limit = limit
+                    if int(self.state['volume']) > limit:
+                        self.command('volume', str(limit))
+                    self.discover_control('volume')
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                print('Cannot update maximum volume. Check settings and permissions.')
+            finally:
+                self.publish_limit()
+            return
         elif key=='volume':
             try:
                 level=float(value)
@@ -598,7 +620,7 @@ class Controller:
                 return
             if not (0<=level<=100 and level.is_integer()):
                 return
-            level = min(int(level), MAX_VOLUME)
+            level = min(int(level), self.limit)
             self.state[key]=str(level)
             if self.proc:
                 try:
@@ -670,13 +692,12 @@ def run():
                 if not player.connected:
                     if next_sample:
                         player.publish_battery()
-                        player.publish_rssi()
                     next_sample = 0
                 elif time.monotonic() >= next_sample:
                     if not sample_task or not sample_task.is_alive():
                         next_sample = time.monotonic()+60
                         sample_task = threading.Thread(target=lambda: events.put(
-                            ('sample',(read_battery(address), read_rssi(address)))),daemon=True)
+                            ('sample',read_battery(address))),daemon=True)
                         sample_task.start()
             player.reconnecting = bool(worker and worker.is_alive())
             player.check_process(audio)
@@ -691,8 +712,7 @@ def run():
                 continue
             if key=='sample':
                 if player.connected:
-                    player.battery, player.rssi = value
-                    player.publish_rssi()
+                    player.battery = value
                     player.publish_battery()
             elif key=='radio':
                 player.publish_radio(*value)

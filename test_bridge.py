@@ -20,7 +20,7 @@ class BridgeTests(unittest.TestCase):
         c = self.c
         c.discover()
         configs = {a.args[0]: json.loads(a.args[1]) for a in c.client.publish.call_args_list
-                   if a.args[0].endswith('/config')}
+                   if a.args[0].endswith('/config') and a.args[1]}
         status = configs['homeassistant/sensor/kallsup_speaker/playback_status/config']
         self.assertEqual(len(configs), 11)
         self.assertEqual(status['options'], list(s.PLAYBACK_STATES))
@@ -186,3 +186,44 @@ class SoundTests(unittest.TestCase):
                 self.assertEqual(len(f.readframes(f.getnframes())), f.getnframes()*2)
         with self.assertRaises(ValueError):
             s.sound_map({'sound_labels':['Rain', 'Two', 'Three']})
+
+
+class SettingsTests(unittest.TestCase):
+    def test_limit_live_and_persisted(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s,'CONFIG',Path(tmp)/'config.json'):
+            cfg = dict(host='broker.example.org',port=8883,user='test',password='dummy',tls=True,
+                       device='speaker',speaker='KALLSUP',address='02:00:00:00:00:01',
+                       start_volume=15,button_volume=20,button_sound='Pink noise')
+            s.save_settings(cfg)
+            c = s.Controller(Mock())
+            c.proc = Mock()
+            self.addCleanup(c.stop)
+            c.command('max_volume','8.0')
+            c.proc.stdin.write.assert_called_once_with(bytes([8]))
+            self.assertEqual(c.state['volume'],'8')
+            self.assertEqual(json.loads(s.CONFIG.read_text()),dict(cfg,max_volume=8))
+            self.assertEqual(s.CONFIG.stat().st_mode & 0o777, 0o600)
+            c.command('volume','45')
+            self.assertEqual(c.state['volume'],'8')
+            for invalid in ['nan','100.1','-2','0','oops']:
+                c.command('max_volume',invalid)
+                self.assertEqual(c.limit,8)
+            with patch('service.os.replace',side_effect=OSError()):
+                c.command('max_volume','99')
+                self.assertEqual(c.limit,8)
+            c.command('max_volume','25')
+            self.assertEqual(c.limit,25)
+            self.assertEqual(c.state['volume'],'8')
+
+    def test_radio_discovery(self):
+        c = s.Controller(Mock())
+        c.discover()
+        configs = {a.args[0].split('/')[-2]:json.loads(a.args[1])
+                   for a in c.client.publish.call_args_list if a.args[0].endswith('/config') and a.args[1]}
+        self.assertEqual(configs['rssi']['unique_id'],s.DISCOVERY_ID+'_rssi')
+        self.assertEqual(configs['rssi']['state_topic'],s.BASE+'/a2dp_rssi/state')
+        self.assertTrue(configs['rssi']['enabled_by_default'])
+        self.assertNotIn('a2dp_rssi',configs)
+        for key in ('a2dp_retx','a2dp_flush'):
+            self.assertFalse(configs[key]['enabled_by_default'])
+        self.assertEqual(configs['max_volume']['command_topic'],s.BASE+'/max_volume/set')

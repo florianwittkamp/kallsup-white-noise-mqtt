@@ -62,20 +62,22 @@ Settings are stored in `~/.config/kallsup-bridge/config.json` with file mode 600
 ## Controls and recovery
 
 - **Playback, noise and volume** control the local player. The player acknowledges the software level applied in its audio callback. Missing acknowledgements stop playback after two seconds. A percentage does not measure sound pressure.
-- **Maximum volume** limits the Home Assistant slider, startup level, physical button preset, resumed playback and direct MQTT commands. Valid requests above the ceiling are clamped. For example, set `"max_volume": 30` in the local settings and restart the agent to apply it. This does not control the speaker's hardware volume.
+- **Maximum volume** limits the Home Assistant slider, startup level, physical button preset, resumed playback and direct MQTT commands. Valid requests above the ceiling are clamped. Set **Maximum volume** in Home Assistant (1–100%) or send an integer to `kallsup/<id>/max_volume/set`. Changes persist in the local settings. Lowering the maximum immediately clamps playback. Raising it leaves the current volume unchanged. Restrict write access to this command to trusted users. This does not control the speaker's hardware volume.
 - **Playback status** is a read-only MQTT enum on `kallsup/<id>/playback_status/state`. It reports `idle` (ready), `playing` (player started), `disconnected` (output missing), `reconnecting` (manual attempt), `recovering` (automatic resume pending) or `error` (player failure). The switch can remain on during recovery. The status tracks the player, not acoustic output.
 - **Play/Pause** starts the configured preset or stops playback. Detection depends on device-specific AVRCP entries in the macOS unified log. System updates can change their format. Other media apps may also respond.
 - **Bluetooth** reports whether the configured audio output is available. **Reconnect** makes one attempt to reach the paired speaker. It cannot power on a switched-off speaker.
-- **Battery level and Bluetooth signal strength** are sampled once per minute. Missing readings become unavailable. The optional macOS property `batteryPercentSingle` may change between releases. RSSI is measured in dBm.
+- **Battery level** is sampled once per minute. Missing readings become unavailable. The optional macOS property `batteryPercentSingle` may change between releases. RSSI is measured in dBm.
 - **Automatic recovery** applies only after a Bluetooth interruption during playback. Retry delays are 5, 15, 30 and 60 seconds, then 300 seconds. Playback fades in over five seconds if the output returns within 15 minutes. The switch stays on during recovery so you can cancel with an off command. Restarting the service clears pending recovery.
 
 ### Bluetooth audio diagnostics
 
-While playing, the bridge reads fresh macOS Bluetooth A2DP link reports from the same local log stream used for button events. Three **Mac A2DP** diagnostic sensors summarize the last ten seconds about every ten seconds:
+While playing, the bridge reads fresh macOS Bluetooth A2DP link reports from the same local log stream used for button events. Three diagnostic sensors summarize the last ten seconds about every ten seconds:
 
-- **Signal strength** is the average reported RSSI in dBm. The existing Bluetooth signal sensor remains a separate device reading, which can be cached.
+- **Signal strength** is the average reported RSSI in dBm. The existing Bluetooth signal strength entity uses this live reading and becomes unavailable while idle. The duplicate Mac A2DP signal strength entity is retired.
 - **Retransmissions** is the percentage of transmission attempts that were retries, weighted by packet counts. This is not the fraction of audio lost.
 - **TxFlush packets** counts reported TxFlush packets in that window. Zero does not rule out audible gaps.
+
+Retransmissions and TxFlush are disabled by default. Enable them manually on the MQTT device if needed. Previously enabled entities may retain their registry settings.
 
 These are Mac stream measurements. macOS can redact device identity, so the bridge cannot independently prove which speaker generated a report. Use with one active Bluetooth audio output. Windows with multiple reported handles or fewer than three valid samples are skipped. Values are not retained, expire after 25 seconds without updates and require active playback. Changes to Apple's log format or permissions may prevent sampling without interrupting playback.
 
@@ -91,7 +93,7 @@ Replace `<id>` with your device ID. Only trusted controllers should publish comm
 | --- | --- |
 | Read | `homeassistant/status`, `kallsup/<id>/+/set` |
 | Write | `kallsup/<id>/availability`, `kallsup/<id>/+/state` |
-| Write | `kallsup/<id>/battery/availability`, `kallsup/<id>/rssi/availability` |
+| Write | `kallsup/<id>/battery/availability` |
 | Write | `homeassistant/+/kallsup_<id>/+/config` |
 
 Send commands without retain. The bridge ignores retained commands on subscription and republishes local state on reconnect. Home Assistant control is unavailable while MQTT is offline.
@@ -133,7 +135,7 @@ Run `launchctl bootout "gui/$(id -u)/local.kallsup.bridge"`. Remove `~/Library/L
 
 ## Audio
 
-The two source recordings, `white.wav` and `brown.wav`, were generated with OpenAI Sound from text prompts for steady noise. No reference recordings were supplied. [prepare.py](prepare.py) shapes the white recording into the white and pink loops and processes the brown recording into the brown loop. Three additional OpenAI Sound recordings were trimmed, crossfaded and levelled for continuous playback. Existing three-label configurations keep their original names and append the new English options. To localize all sounds, set `sound_labels` to six unique labels in the order white, pink, brown, rain, airplane cabin and ocean waves. Keep `button_sound` consistent with these labels. Playback uses the six files in `loops/` and requires no streaming account or internet access.
+The two source recordings, `white.wav` and `brown.wav`, were generated with OpenAI Sound from text prompts for steady noise. No reference recordings were supplied. [prepare.py](prepare.py) shapes the white recording into the white and pink loops and processes the brown recording into the brown loop. Additional OpenAI Sound recordings of rain on a roof, airliner ambience and coastal surf were mixed, crossfaded and levelled for continuous playback. Existing three-label configurations keep their original names and append the new English options. To localize all sounds, set `sound_labels` to six unique labels in the order white, pink, brown, rain, airplane cabin and ocean waves. Keep `button_sound` consistent with these labels. Playback uses the six files in `loops/` and requires no streaming account or internet access.
 
 ## License
 

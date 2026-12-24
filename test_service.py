@@ -18,7 +18,7 @@ class Tests(unittest.TestCase):
 
     def test_discovery(self):
         self.c.discover()
-        self.assertEqual(self.c.client.publish.call_count,19)
+        self.assertEqual(self.c.client.publish.call_count,20)
         self.assertEqual(self.c.state['power'],'OFF')
 
     @patch('service.subprocess.run')
@@ -45,19 +45,6 @@ class Tests(unittest.TestCase):
         self.c.publish_battery()
         self.assertIsNone(self.c.battery)
         self.c.client.publish.assert_called_with('kallsup/speaker/battery/availability','offline',1,True)
-
-    @patch('service.subprocess.check_output')
-    def test_signal(self, read):
-        from service import read_rssi
-        read.side_effect=[b'-88', b'127', b'0', b'-128', OSError()]
-        self.assertEqual([read_rssi('paired') for _ in range(5)], [-88,None,None,None,None])
-        self.c.update_connection(True)
-        self.c.rssi=-88
-        self.c.publish_rssi()
-        self.c.client.publish.assert_any_call('kallsup/speaker/rssi/state','-88',1,True)
-        self.c.update_connection(False)
-        self.c.publish_rssi()
-        self.c.client.publish.assert_called_with('kallsup/speaker/rssi/availability','offline',1,True)
 
     def test_rotation(self):
         import logging,tempfile
