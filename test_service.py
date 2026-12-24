@@ -325,7 +325,7 @@ class SetupTests(unittest.TestCase):
                     migrated = Controller(Mock())
                     migrated.discover()
                     msg = migrated.client.publish.call_args_list[1].args
-                    self.assertEqual(json.loads(msg[1])['options'], labels)
+                    self.assertEqual(json.loads(msg[1])['options'], labels + ['Rain','Airplane cabin','Ocean waves'])
                     self.assertEqual(migrated.state['sound'], 'Bright')
                     self.assertEqual(service.SOUNDS[service.BUTTON_SOUND], 'pink')
                     with self.assertRaises(ValueError):

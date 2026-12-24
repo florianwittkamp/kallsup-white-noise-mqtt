@@ -31,7 +31,8 @@ START_VOLUME = '15'
 MAX_VOLUME = 100
 PLAYBACK_STATES = ('idle', 'playing', 'disconnected', 'reconnecting', 'recovering', 'error')
 STATUS = BASE+'/availability'
-SOUNDS = {'White noise':'white','Pink noise':'pink','Brown noise':'brown'}
+SOUNDS = {'White noise':'white','Pink noise':'pink','Brown noise':'brown',
+          'Rain':'rain','Airplane cabin':'cabin','Ocean waves':'waves'}
 FIELDS = {
     'power': ('switch','Playback', {}),
     'sound': ('select','Noise', {}),
@@ -147,14 +148,17 @@ def listen(events, done, address):
             done.wait(5)
 
 DEFAULT_LABELS = tuple(SOUNDS)
+SOUND_FILES = tuple(SOUNDS.values())
 
 def sound_map(cfg):
     labels = cfg.get('sound_labels', DEFAULT_LABELS)
-    if (not isinstance(labels, (list, tuple)) or len(labels) != 3 or
+    if isinstance(labels, (list, tuple)) and len(labels) == 3:
+        labels = tuple(labels) + DEFAULT_LABELS[3:]
+    if (not isinstance(labels, (list, tuple)) or len(labels) != len(DEFAULT_LABELS) or
             not all(isinstance(x, str) and x.strip() and len(x.encode()) <= 64 for x in labels)
-            or len(set(labels)) != 3):
-        raise ValueError('Provide three distinct MQTT noise labels of up to 64 bytes each')
-    return dict(zip(labels, ('white','pink','brown')))
+            or len(set(labels)) != len(DEFAULT_LABELS)):
+        raise ValueError('Provide distinct MQTT sound labels of up to 64 bytes each')
+    return dict(zip(labels, SOUND_FILES))
 
 def validate(cfg):
     host = cfg['host']
@@ -263,9 +267,9 @@ def setup():
         limit = int(ask('Maximum software volume (%)', str(previous.get('max_volume', 100))))
         start_volume = int(ask('Startup volume (%)', str(min(15, limit))))
         options = DEFAULT_LABELS
-        choice = ask('Button noise: 1 white, 2 pink, 3 brown','2')
-        if choice not in ('1','2','3'):
-            raise ValueError('Choose 1, 2 or 3')
+        choice = ask('Button sound: 1 white, 2 pink, 3 brown, 4 rain, 5 airplane cabin, 6 ocean waves','2')
+        if choice not in ('1','2','3','4','5','6'):
+            raise ValueError('Choose 1 through 6')
         button_volume = int(ask('Button volume (%)', str(min(20, limit))))
         config = validate(dict(host=host,port=port,tls=tls,user=user,password=password,
                                speaker=speaker,address=address,device=device,

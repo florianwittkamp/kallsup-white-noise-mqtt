@@ -7,7 +7,7 @@
 [![Tests](https://github.com/florianwittkamp/kallsup-white-noise-mqtt/actions/workflows/tests.yml/badge.svg)](https://github.com/florianwittkamp/kallsup-white-noise-mqtt/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3dd6ba)](LICENSE)
 
-Turn an IKEA KALLSUP Bluetooth speaker into a local white, pink or brown noise player. A macOS LaunchAgent plays the audio and exposes controls to Home Assistant through MQTT Discovery. Once playback starts, it continues through broker and Home Assistant outages.
+Turn an IKEA KALLSUP Bluetooth speaker into a local player for white, pink and brown noise, rain, airplane cabin ambience and ocean waves. A macOS LaunchAgent plays the audio and exposes controls to Home Assistant through MQTT Discovery. Once playback starts, it continues through broker and Home Assistant outages.
 
 **Independent project.** This project is not affiliated with, endorsed by or sponsored by IKEA. Product names are used solely to identify compatible hardware.
 
@@ -133,7 +133,7 @@ Run `launchctl bootout "gui/$(id -u)/local.kallsup.bridge"`. Remove `~/Library/L
 
 ## Audio
 
-The two source recordings, `white.wav` and `brown.wav`, were generated with OpenAI Sound from text prompts for steady noise. No reference recordings were supplied. [prepare.py](prepare.py) shapes the white recording into the white and pink loops and processes the brown recording into the brown loop. Playback uses the three files in `loops/` and requires no streaming account or internet access.
+The two source recordings, `white.wav` and `brown.wav`, were generated with OpenAI Sound from text prompts for steady noise. No reference recordings were supplied. [prepare.py](prepare.py) shapes the white recording into the white and pink loops and processes the brown recording into the brown loop. Three additional OpenAI Sound recordings were trimmed, crossfaded and levelled for continuous playback. Existing three-label configurations keep their original names and append the new English options. To localize all sounds, set `sound_labels` to six unique labels in the order white, pink, brown, rain, airplane cabin and ocean waves. Keep `button_sound` consistent with these labels. Playback uses the six files in `loops/` and requires no streaming account or internet access.
 
 ## License
 

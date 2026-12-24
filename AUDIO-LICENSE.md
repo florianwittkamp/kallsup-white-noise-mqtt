@@ -2,7 +2,7 @@
 
 ## Covered files
 
-This license covers only the five WAV files listed below.
+This license covers only the eight WAV files listed below.
 
 | File | Origin |
 | --- | --- |
@@ -11,8 +11,11 @@ This license covers only the five WAV files listed below.
 | [loops/white.wav](loops/white.wav) | Processed from the white noise source |
 | [loops/pink.wav](loops/pink.wav) | Processed from the white noise source |
 | [loops/brown.wav](loops/brown.wav) | Processed from the brown noise source |
+| [loops/rain.wav](loops/rain.wav) | Rain ambience generated with OpenAI Sound and looped |
+| [loops/cabin.wav](loops/cabin.wav) | Airplane cabin ambience generated with OpenAI Sound and looped |
+| [loops/waves.wav](loops/waves.wav) | Ocean waves generated with OpenAI Sound and looped |
 
-The source recordings were generated from text prompts without reference recordings. The project uses [prepare.py](prepare.py) to process them into loops.
+The source recordings were generated from text prompts without reference recordings. The project uses [prepare.py](prepare.py) to process the noise recordings into loops.
 
 ## Permission
 

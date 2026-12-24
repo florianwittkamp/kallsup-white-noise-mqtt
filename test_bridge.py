@@ -171,3 +171,18 @@ class RadioTests(unittest.TestCase):
         c.publish_radio(25, values)
         c.client.publish.assert_any_call(s.BASE+'/a2dp_retx/state','60',0,False)
         self.assertEqual(c.client.publish.call_count,3)
+
+
+class SoundTests(unittest.TestCase):
+    def test_six_loops_and_labels(self):
+        import wave
+        labels = ['One', 'Two', 'Three', 'Four', 'Five', 'Six']
+        self.assertEqual(list(s.sound_map({'sound_labels': labels}).values()),
+                         ['white', 'pink', 'brown', 'rain', 'cabin', 'waves'])
+        for name in s.sound_map({}).values():
+            with wave.open('loops/'+name+'.wav') as f:
+                self.assertEqual(f.getparams()[:3], (1, 2, 48000))
+                self.assertGreater(f.getnframes(), 48000)
+                self.assertEqual(len(f.readframes(f.getnframes())), f.getnframes()*2)
+        with self.assertRaises(ValueError):
+            s.sound_map({'sound_labels':['Rain', 'Two', 'Three']})
