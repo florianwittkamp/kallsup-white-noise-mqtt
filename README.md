@@ -69,6 +69,12 @@ Settings are stored in `~/.config/kallsup-bridge/config.json` with file mode 600
 - **Battery level** is sampled once per minute. Missing readings become unavailable. The optional macOS property `batteryPercentSingle` may change between releases. RSSI is measured in dBm.
 - **Automatic recovery** applies only after a Bluetooth interruption during playback. Retry delays are 5, 15, 30 and 60 seconds, then 300 seconds. Playback fades in over five seconds if the output returns within 15 minutes. The switch stays on during recovery so you can cancel with an off command. Restarting the service clears pending recovery.
 
+### Example bedtime preset
+
+During setup, choose **5 (Airplane cabin)** for the button sound and **35%** for the button volume. Set the maximum volume to at least 35%. Press Play/Pause once to start this preset and again to stop.
+
+To match the preset in Home Assistant, set Volume to 35% and select Airplane cabin in the bedtime script. Wait for both values to be confirmed before turning on Playback. In a separate good-night script, set only Volume to 15% so an idle speaker stays off. Use the exact sound label shown on your device if you customized the names.
+
 ### Bluetooth audio diagnostics
 
 While playing, the bridge reads fresh macOS Bluetooth A2DP link reports from the same local log stream used for button events. Three diagnostic sensors summarize the last ten seconds about every ten seconds:
